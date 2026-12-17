@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -18,6 +19,10 @@ class Settings(BaseSettings):
 
     groq_primary_model: str = "openai/gpt-oss-20b"
     groq_secondary_model: str = "openai/gpt-oss-120b"
+    groq_primary_tpm: int = Field(default=8000, gt=0)
+    groq_secondary_tpm: int = Field(default=8000, gt=0)
+    llm_max_concurrent: int = Field(default=4, gt=0)
+    llm_timeout_seconds: float = Field(default=45, gt=0)
     embedding_model: str = "all-MiniLM-L6-v2"
 
     youtube_api_key: str = ""

@@ -113,6 +113,7 @@ export interface JobStatus {
 
 export type SessionMode = "study" | "revision" | "exam_focus" | "socratic";
 export type SourceType = "curriculum" | "general_knowledge";
+export type VerificationStatus = "supported" | "unsupported" | "unknown" | "not_applicable";
 
 export interface ChatMessageUI {
   key: string;
@@ -124,6 +125,7 @@ export interface ChatMessageUI {
   flagged?: boolean;
   streaming?: boolean;
   verificationFailed?: boolean;
+  verificationStatus?: VerificationStatus | null;
   failed?: boolean;
   errorDetail?: string;
   retryMessage?: string;
@@ -136,6 +138,7 @@ export interface ChatHistoryMessage {
   role: "user" | "assistant";
   content: string;
   source_type: SourceType | null;
+  verification_status?: VerificationStatus | null;
   flagged_by_student: boolean;
   created_at: string;
 }
@@ -259,6 +262,9 @@ export interface QuizDetail {
   class_id?: string | null;
   questions: QuizQuestionStudent[];
   held_question_count?: number;
+  time_limit_minutes?: number;
+  attempt_id?: string;
+  deadline_at?: string;
 }
 
 export interface QuizAttemptSummary {
@@ -274,6 +280,7 @@ export interface QuizAttemptSummary {
 }
 
 export interface QuizAttemptDetail {
+  evidence_status?: "recorded" | "legacy_unverified";
   id: string;
   attempt_id: string;
   quiz_id: string;

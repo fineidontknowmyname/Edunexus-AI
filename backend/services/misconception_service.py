@@ -135,7 +135,7 @@ _DRAFT_RULES_PROMPT = (
 
 async def draft_rules_from_topics(db: Session, subject_id: str) -> list[dict]:
     from backend.llm.model_pool import model_pool
-    from backend.services import rag_service, topic_graph_service
+    from backend.services import topic_graph_service
 
     graph = topic_graph_service.read_graph(db, subject_id)
     if not graph:
@@ -144,7 +144,7 @@ async def draft_rules_from_topics(db: Session, subject_id: str) -> list[dict]:
     glosses_block = "\n".join(f"- {t['topic']}: {t['description'] or 'n/a'}" for t in graph)
     prompt = _DRAFT_RULES_PROMPT.format(names=names_block[:4000], glosses=glosses_block[:6000])
 
-    provider, model_idx = model_pool.get_provider()
+    provider, _ = model_pool.get_provider("assessment_draft")
     raw = ""
     parsed: list[dict] | None = None
     for _ in range(2):
@@ -157,7 +157,6 @@ async def draft_rules_from_topics(db: Session, subject_id: str) -> list[dict]:
     if parsed is None:
         raise ValueError("LLM failed to produce a valid misconception-rule list.")
 
-    model_pool.record_usage(model_idx, rag_service.estimate_tokens(prompt) + rag_service.estimate_tokens(raw))
 
     by_lower = {t["topic"].lower(): t["topic"] for t in graph}
     out: list[dict] = []
@@ -208,7 +207,7 @@ async def detect_misconception_ai(
         f"Correct answer: {correct_answer}"
     )
 
-    provider, model_idx = get_llm_provider()
+    provider, _ = get_llm_provider("feedback")
     print("[MISCONCEPTION] No rule-map match — falling back to AI evaluation")
     try:
         response_text = await provider.generate(prompt, max_tokens=350)
@@ -216,10 +215,6 @@ async def detect_misconception_ai(
         print(f"[MISCONCEPTION ERROR] AI fallback call failed: {e}")
         return None
 
-    from backend.llm.model_pool import model_pool
-
-    tokens_used = len(prompt.split()) + len(response_text.split())
-    model_pool.record_usage(model_idx, tokens_used)
 
     result = _parse_misconception_response(response_text)
     print(f"[MISCONCEPTION] AI fallback result: {result}")

@@ -234,6 +234,7 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
           role: m.role,
           content: m.content,
           sourceType: m.source_type ?? undefined,
+          verificationStatus: m.verification_status,
           flagged: m.flagged_by_student,
           createdAt: m.created_at,
         }))
@@ -292,6 +293,7 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
             sourceType: event.source_type,
             citationCount: event.citations?.length ?? 0,
             verificationFailed: event.verification_failed ?? false,
+            verificationStatus: event.verification_status,
             misconceptionResolved: event.misconception_resolved ?? null,
           }));
         } else if (event.type === "error") {
@@ -445,7 +447,7 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
                   {guidedTopic ? `Let's work through ${guidedTopic}` : `What would you like to explore in ${subjectName}?`}
                 </h2>
                 <p className="mt-2 max-w-md font-sans text-xs sm:text-sm text-muted leading-relaxed">
-                  Every explanation is verified and cited against your approved curriculum documents.
+                  Exam focus checks answers against your uploaded curriculum and flags gaps in the sources.
                 </p>
                 {!guidedTopic && suggestionTopics.length > 0 && (
                   <div className="mt-8 grid w-full max-w-xl gap-2.5 sm:grid-cols-3">

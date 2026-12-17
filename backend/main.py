@@ -9,6 +9,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from backend.api.auth import router as auth_router
@@ -28,6 +29,7 @@ from backend.core.csrf import CSRFMiddleware
 from backend.core.database import engine
 from backend.core.security_headers import SecurityHeadersMiddleware
 from backend.core.trailing_slash import TrailingSlashMiddleware
+from backend.llm.model_pool import ModelCapacityError
 from backend.pipeline.embedder import get_embedding_model
 from backend.services import ingestion_runner
 
@@ -60,6 +62,11 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
     redirect_slashes=False,
 )
+
+
+@app.exception_handler(ModelCapacityError)
+async def model_capacity_error(_request, exc: ModelCapacityError):
+    return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": str(exc.retry_after)})
 
 app.add_middleware(CSRFMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)

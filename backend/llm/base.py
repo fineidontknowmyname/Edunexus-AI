@@ -1,12 +1,15 @@
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from typing import AsyncGenerator
+
+reported_tokens: ContextVar[int | None] = ContextVar("reported_llm_tokens", default=None)
 
 
 class LLMProvider(ABC):
     @abstractmethod
-    async def generate(self, prompt: str, max_tokens: int = 1024) -> str:
+    async def generate(self, prompt: str, max_tokens: int = 1024, *, system: str = "", json_object: bool = False) -> str:
         pass
 
     @abstractmethod
-    async def stream(self, prompt: str, max_tokens: int = 1024) -> AsyncGenerator[str, None]:
+    async def stream(self, prompt: str, max_tokens: int = 1024, *, system: str = "") -> AsyncGenerator[str, None]:
         pass

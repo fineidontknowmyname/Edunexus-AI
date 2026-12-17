@@ -135,9 +135,8 @@ def _parse_json_array(raw: str) -> list[dict[str, Any]]:
 
 async def draft_from_syllabus(syllabus_text: str) -> list[dict[str, Any]]:
     from backend.llm.model_pool import model_pool
-    from backend.services import rag_service
 
-    provider, model_idx = model_pool.get_provider()
+    provider, _ = model_pool.get_provider("assessment_draft")
     prompt = _DRAFT_PROMPT.format(syllabus=syllabus_text[:12000])
 
     parsed: list[dict[str, Any]] | None = None
@@ -154,7 +153,6 @@ async def draft_from_syllabus(syllabus_text: str) -> list[dict[str, Any]]:
     if parsed is None:
         raise ValueError("LLM failed to produce a valid topic list.")
 
-    model_pool.record_usage(model_idx, rag_service.estimate_tokens(prompt) + rag_service.estimate_tokens(raw))
 
     names = {str(item.get("topic", "")).strip() for item in parsed if item.get("topic")}
     cleaned: list[dict[str, Any]] = []

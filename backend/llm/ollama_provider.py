@@ -4,7 +4,7 @@ from typing import AsyncGenerator
 import httpx
 
 from backend.core.config import get_settings
-from backend.llm.base import LLMProvider
+from backend.llm.base import LLMProvider, reported_tokens
 
 
 class OllamaProvider(LLMProvider):
@@ -13,7 +13,7 @@ class OllamaProvider(LLMProvider):
         self.model_name = model_name
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
 
-    async def generate(self, prompt: str, max_tokens: int = 1024) -> str:
+    async def generate(self, prompt: str, max_tokens: int = 1024, *, system: str = "", json_object: bool = False) -> str:
         url = f"{self.base_url}/api/generate"
         payload = {
             "model": self.model_name,
@@ -24,18 +24,23 @@ class OllamaProvider(LLMProvider):
             }
         }
 
-        print(f"[OLLAMA PROVIDER] generate() model={self.model_name} url={url}")
+        if system:
+            payload["system"] = system
+        if json_object:
+            payload["format"] = "json"
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 data = response.json()
+                if "prompt_eval_count" in data and "eval_count" in data:
+                    reported_tokens.set(data["prompt_eval_count"] + data["eval_count"])
                 return data.get("response", "")
         except Exception as e:
             print(f"[OLLAMA PROVIDER ERROR] generate() failed — is Ollama running at {self.base_url}? {e}")
             raise
 
-    async def stream(self, prompt: str, max_tokens: int = 1024) -> AsyncGenerator[str, None]:
+    async def stream(self, prompt: str, max_tokens: int = 1024, *, system: str = "") -> AsyncGenerator[str, None]:
         url = f"{self.base_url}/api/generate"
         payload = {
             "model": self.model_name,
@@ -46,7 +51,8 @@ class OllamaProvider(LLMProvider):
             }
         }
 
-        print(f"[OLLAMA PROVIDER] stream() model={self.model_name} url={url}")
+        if system:
+            payload["system"] = system
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 async with client.stream("POST", url, json=payload) as response:
@@ -56,6 +62,8 @@ class OllamaProvider(LLMProvider):
                             continue
                         try:
                             chunk_data = json.loads(line)
+                            if "prompt_eval_count" in chunk_data and "eval_count" in chunk_data:
+                                reported_tokens.set(chunk_data["prompt_eval_count"] + chunk_data["eval_count"])
                             content = chunk_data.get("response", "")
                             if content:
                                 yield content

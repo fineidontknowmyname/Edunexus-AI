@@ -3,7 +3,7 @@
 import { API_URL, CSRF_HEADER } from "../constants";
 import { getCsrfToken } from "../auth";
 import { errorFromResponse, redirectToLogin, refreshSession } from "../api";
-import type { SessionMode, SourceType } from "../types";
+import type { SessionMode, SourceType, VerificationStatus } from "../types";
 
 export interface SSETokenEvent {
   type: "token";
@@ -18,6 +18,7 @@ export interface SSEDoneEvent {
   cached?: boolean;
   citations?: string[];
   verification_failed?: boolean;
+  verification_status?: VerificationStatus;
   learning_tag?: string | null;
   misconception_resolved?: string | null;
 }

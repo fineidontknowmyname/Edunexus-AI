@@ -120,8 +120,8 @@ def test_hadoop_study_replay_builds_direct_prompts_and_preserves_followup_contex
         failures.append("first Study prompt lacks answer-first, at-most-one-follow-up guidance")
     if not first_answer.startswith("Hadoop is"):
         failures.append("stubbed first response did not explain Hadoop before asking a follow-up")
-    if not cached_responses or not cached_responses[0].startswith("Hadoop is"):
-        failures.append("a question-only first response was stored in response_cache")
+    if cached_responses:
+        failures.append("an unverified general-knowledge answer was stored in response_cache")
     if first_turn.cache_eligible is not True or "Student level:" not in first_turn.prompt:
         failures.append("first turn did not follow the expected cache-eligible, generic path")
 
@@ -147,8 +147,8 @@ def test_hadoop_study_replay_builds_direct_prompts_and_preserves_followup_contex
         failures.append(f"retrieval queries did not carry prior context: {embedded_texts!r}")
     if second_turn.cache_eligible is not False or "Student:" not in second_turn.prompt:
         failures.append("later turn did not follow the personalized, cache-ineligible path")
-    if cache_lookups != [SessionMode.study.value]:
-        failures.append(f"cache lookup was not limited to the first turn: {cache_lookups!r}")
+    if cache_lookups:
+        failures.append(f"an ungrounded turn checked response_cache: {cache_lookups!r}")
 
     assert not failures, "\n".join(failures)
 

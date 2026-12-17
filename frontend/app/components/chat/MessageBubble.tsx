@@ -105,11 +105,18 @@ export function MessageBubble({
 
         {done && (message.sourceType || message.verificationFailed || message.id) && (
           <div className="flex flex-col gap-1.5 px-1 font-mono text-[9px] uppercase tracking-wider">
-            {message.sourceType && <EvidenceCard sourceType={message.sourceType} citationCount={message.citationCount ?? 0} />}
-            {message.verificationFailed && (
+            {(message.verificationStatus === "supported" ||
+              (message.sourceType === "general_knowledge" && !message.verificationFailed && message.verificationStatus !== "unknown")) && (
+              message.sourceType && <EvidenceCard sourceType={message.sourceType} citationCount={message.citationCount ?? 0} />
+            )}
+            {(message.verificationFailed || message.verificationStatus === "unknown" ||
+              message.verificationStatus === "unsupported" ||
+              (message.sourceType === "curriculum" && !message.verificationStatus)) && (
               <p className="flex items-start gap-1.5 text-warning">
                 <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden />
-                Syllabus citation could not be confirmed against courseware.
+                {message.verificationStatus === "unsupported"
+                  ? "Some claims were unsupported by the curriculum."
+                  : "Curriculum support could not be confirmed."}
               </p>
             )}
           </div>

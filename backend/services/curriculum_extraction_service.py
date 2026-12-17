@@ -239,6 +239,8 @@ def persist_curriculum_candidates(
     db: Session,
     doc: Document,
     candidates: list[dict[str, Any]],
+    *,
+    commit: bool = True,
 ) -> dict[str, int]:
     """Persists extracted curriculum candidates as draft/pending_review items.
 
@@ -351,7 +353,8 @@ def persist_curriculum_candidates(
                 db.flush()
                 objectives_created += 1
 
-    db.commit()
+    if commit:
+        db.commit()
     return {
         "topics_created": topics_created,
         "subtopics_created": subtopics_created,

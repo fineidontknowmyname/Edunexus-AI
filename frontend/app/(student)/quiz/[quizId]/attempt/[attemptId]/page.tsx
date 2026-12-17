@@ -7,7 +7,7 @@ import { useClasses } from "../../../../../lib/hooks/useClasses";
 import { useActiveClass } from "../../../../../lib/hooks/useActiveClass";
 import type { QuizAttemptDetail } from "../../../../../lib/types";
 import { ButtonLink } from "../../../../../components/ui/Button";
-import { ErrorState, PageSkeleton } from "../../../../../components/ui/Feedback";
+import { Alert, ErrorState, PageSkeleton } from "../../../../../components/ui/Feedback";
 import { PageContainer, PageHeader } from "../../../../../components/ui/PageHeader";
 import { QuizResults } from "../../../../../components/quiz/QuizResults";
 import { ReflectionPrompt } from "../../../../../components/reflection/ReflectionPrompt";
@@ -68,6 +68,9 @@ function QuizAttemptViewInner() {
         }
       />
 
+      {attempt.evidence_status === "legacy_unverified" && (
+        <Alert tone="warning">This attempt predates question snapshots. The displayed questions and explanations may reflect later edits.</Alert>
+      )}
       <QuizResults
         result={{
           attempt_id: attempt.attempt_id || attempt.id,

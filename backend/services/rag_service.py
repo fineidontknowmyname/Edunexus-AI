@@ -1,5 +1,6 @@
 from typing import Any
 
+from sqlalchemy import func, literal_column
 from sqlalchemy.orm import Session
 
 from backend.core import topic_graph
@@ -56,7 +57,7 @@ def retrieve_chunks(
     distance_expr = Chunk.embedding.cosine_distance(query_vector)
 
     results: list[tuple[Chunk, float]] = []
-    if chapter_scope:
+    if chapter_scope is not None:
         rows = (
             _scoped_query(db, distance_expr, class_id, subject, subject_id)
             .filter(Chunk.chapter.in_(chapter_scope))
@@ -66,7 +67,7 @@ def retrieve_chunks(
         )
         results = [(chunk, 1 - distance) for chunk, distance in rows]
 
-    if not results:
+    if chapter_scope is None:
         rows = (
             _scoped_query(db, distance_expr, class_id, subject, subject_id)
             .order_by(distance_expr)
@@ -88,33 +89,40 @@ def retrieve_graph_expanded(
     subject_id: str | None,
     chapter_scope: list[int] | None = None,
     class_id: str | None = None,
+    query_text: str | None = None,
 ) -> tuple[list[tuple[Chunk, float]], list[str]]:
     primary = retrieve_chunks(
         db, subject, query_vector, chapter_scope=chapter_scope, subject_id=subject_id, class_id=class_id
     )
 
-    if not subject_id or not query_topic:
-        return primary, []
-
-    neighbor_topics = topic_graph.neighbors(db, subject_id, query_topic)
-    if not neighbor_topics:
-        return primary, []
-
     have_ids = {c.id for c, _ in primary}
     distance_expr = Chunk.embedding.cosine_distance(query_vector)
-    extra_rows = (
-        _scoped_query(db, distance_expr, class_id, subject, subject_id)
-        .filter(Chunk.topic.in_(neighbor_topics))
-        .order_by(distance_expr)
-        .limit(GRAPH_EXPANSION_K)
-        .all()
-    )
+    scoped = _scoped_query(db, distance_expr, class_id, subject, subject_id)
+    if chapter_scope is not None:
+        scoped = scoped.filter(Chunk.chapter.in_(chapter_scope))
     contributed: list[str] = []
     merged = list(primary)
+    if query_text:
+        dictionary = literal_column("'simple'::regconfig")
+        document_terms = func.to_tsvector(dictionary, Chunk.text)
+        query_terms = func.plainto_tsquery(dictionary, query_text[:1200])
+        lexical = scoped.filter(document_terms.op("@@")(query_terms)).order_by(
+            func.ts_rank_cd(document_terms, query_terms).desc(), distance_expr
+        ).limit(2).all()
+        for chunk, distance in lexical:
+            if chunk.id not in have_ids:
+                merged.append((chunk, 1 - distance))
+                have_ids.add(chunk.id)
+
+    neighbor_topics = topic_graph.neighbors(db, subject_id, query_topic) if subject_id and query_topic else []
+    extra_rows = scoped.filter(Chunk.topic.in_(neighbor_topics)).order_by(
+        distance_expr
+    ).limit(GRAPH_EXPANSION_K).all() if neighbor_topics else []
     for chunk, distance in extra_rows:
         if chunk.id in have_ids:
             continue
         merged.append((chunk, 1 - distance))
+        have_ids.add(chunk.id)
         contributed.append(chunk.topic)
     return merged, contributed
 
@@ -179,13 +187,14 @@ def build_prompt(
     rules_block = "\n".join(f"- {r}" for r in rules) if rules else "None."
     chunks_block = (
         "\n\n".join(
-            f"[Unit {chunk.unit}, Chapter {chunk.chapter}]\n{chunk.text}" for chunk, _sim in chunks_with_sim
+            f"[Passage {index}, Unit {chunk.unit}, Chapter {chunk.chapter}, Page {chunk.page_number or 'unknown'}]\n{chunk.text}"
+            for index, (chunk, _sim) in enumerate(chunks_with_sim, 1)
         )
         if chunks_with_sim
         else "None retrieved."
     )
     history_block = (
-        "\n".join(f"{turn['role']}: {turn['content']}" for turn in history[-3:]) if history and personalized else "None."
+        "\n".join(f"{turn['role']}: {turn['content'][-1200:]}" for turn in history[-3:]) if history and personalized else "None."
     )
     return (
         f"{system_prompt}\n\n"
@@ -197,8 +206,8 @@ def build_prompt(
     )
 
 
-def get_llm_provider() -> tuple[LLMProvider, int]:
-    return model_pool.get_provider()
+def get_llm_provider(task: str = "tutor") -> tuple[LLMProvider, int]:
+    return model_pool.get_provider(task)
 
 
 def estimate_tokens(text: str) -> int:

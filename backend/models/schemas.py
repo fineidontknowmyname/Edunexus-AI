@@ -369,7 +369,7 @@ class QuizCreate(BaseModel):
     chapter: int | None = None
     class_id: UUID
     document_id: UUID | None = None
-    time_limit_minutes: int | None = None
+    time_limit_minutes: int | None = Field(default=None, ge=1, le=480)
     passing_percentage: float = 60.0
     status: ReviewStatus = ReviewStatus.draft
 
@@ -380,7 +380,7 @@ class QuizUpdate(BaseModel):
     unit: int | None = None
     chapter: int | None = None
     document_id: UUID | None = None
-    time_limit_minutes: int | None = None
+    time_limit_minutes: int | None = Field(default=None, ge=1, le=480)
     passing_percentage: float | None = None
     status: ReviewStatus | None = None
 
@@ -571,6 +571,7 @@ class QuizCoverageReportRead(_OrmBase):
 
 class QuizAttemptCreate(BaseModel):
     answers: dict[str, Any]
+    attempt_id: UUID | None = None
 
 
 class QuizAttemptRead(_OrmBase):

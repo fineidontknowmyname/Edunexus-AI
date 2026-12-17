@@ -1,13 +1,37 @@
 from datetime import datetime, timedelta
+import hashlib
+import json
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from backend.models.db import ContextTier, ResponseCache, SourceType
+from backend.core.config import get_settings
+from backend.models.db import Chunk, ContextTier, Document, ResponseCache, SourceType
 
 SIMILARITY_THRESHOLD = 0.92
 TTL_HOURS = 24
+
+
+def source_versions(db: Session, class_id: str, chunk_ids: list[UUID]) -> dict:
+    if not chunk_ids:
+        return {}
+    rows = db.query(Chunk.id, Chunk.text, Document.id, Document.version, Document.file_hash_sha256).join(
+        Document, Chunk.document_id == Document.id
+    ).filter(Document.class_id == class_id, Document.deleted.is_(False), Chunk.id.in_(chunk_ids)).all()
+    return {
+        str(chunk_id): (str(doc_id), version, checksum, hashlib.sha256(text.encode()).hexdigest())
+        for chunk_id, text, doc_id, version, checksum in rows
+    }
+
+
+def evidence_key(prompt: str, system: str, sources: dict, task: str) -> str:
+    settings = get_settings()
+    payload = json.dumps([
+        "verified-v1", task, settings.llm_provider, settings.groq_primary_model,
+        settings.groq_secondary_model, system, prompt, sources,
+    ], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def compute_context_tier(student_context: dict[str, Any]) -> str:
@@ -33,6 +57,7 @@ def check_cache(
     context_tier: str,
     learning_tag: str | None,
     session_mode: str,
+    evidence_key: str,
 ) -> ResponseCache | None:
     cutoff = datetime.utcnow() - timedelta(hours=TTL_HOURS)
     distance_expr = ResponseCache.query_embedding.cosine_distance(query_vector)
@@ -44,6 +69,8 @@ def check_cache(
             ResponseCache.context_tier == ContextTier(context_tier),
             _nullable_eq(ResponseCache.learning_tag, learning_tag),
             ResponseCache.session_mode == session_mode,
+            ResponseCache.evidence_key == evidence_key,
+            ResponseCache.source_type == SourceType.curriculum,
             ResponseCache.created_at >= cutoff,
         )
         .order_by(distance_expr)
@@ -70,6 +97,7 @@ def store_cache(
     response_text: str,
     chunk_ids_used: list[UUID],
     source_type: str,
+    evidence_key: str,
 ) -> None:
     db.add(
         ResponseCache(
@@ -83,6 +111,7 @@ def store_cache(
             response_text=response_text,
             chunk_ids_used=chunk_ids_used or None,
             source_type=SourceType(source_type),
+            evidence_key=evidence_key,
         )
     )
     db.commit()

@@ -113,6 +113,43 @@ def _question_out(q: QuizQuestion, include_answer: bool) -> dict:
     return out
 
 
+def _snapshot_quiz(quiz: Quiz, questions: list[QuizQuestion]) -> dict:
+    entries = []
+    for question in questions:
+        item = _question_out(question, include_answer=True)
+        doc = question.source_document or (question.source_chunk.document if question.source_chunk else None)
+        item["source_version"] = doc.version if doc else None
+        item["source_sha256"] = doc.file_hash_sha256 if doc else None
+        item["question_version"] = question.version
+        item["grading_answer"] = question.correct_answer
+        if not item["topic"]:
+            item["topic"] = next((m.topic.topic for m in question.curriculum_mappings if m.topic), None)
+        entries.append(item)
+    return {
+        "id": str(quiz.id),
+        "title": quiz.title,
+        "class_id": str(quiz.class_id),
+        "passing_percentage": quiz.passing_percentage,
+        "grader_version": "objective-v1",
+        "assistance": "unknown",
+        "questions": entries,
+    }
+
+
+def _scoring_questions(snapshot: dict) -> list[QuizQuestion]:
+    return [
+        QuizQuestion(
+            id=uuid.UUID(item["id"]), question_text=item["question_text"],
+            options=json.dumps(item["options"]),
+            correct_answer=item["grading_answer"],
+            question_type=item["question_type"], question_order=item["question_order"],
+            explanation=item["explanation"], points=item["points"], topic=item["topic"],
+            difficulty=item["difficulty"], partial_credit_allowed=item["partial_credit_allowed"],
+        )
+        for item in snapshot["questions"]
+    ]
+
+
 # --- FACULTY QUIZ MANAGEMENT ENDPOINTS ---
 
 
@@ -370,7 +407,7 @@ def get_attempt_detail(
         .filter(QuizAttempt.id == att_uuid)
         .first()
     )
-    if not attempt:
+    if not attempt or not attempt.completed:
         raise HTTPException(status_code=404, detail="Attempt not found.")
 
     viewer_role: str | None = None
@@ -392,7 +429,10 @@ def get_attempt_detail(
         .all()
     )
 
-    quiz_questions = {str(q.id): q for q in (attempt.quiz.questions if attempt.quiz else [])}
+    snapshot = attempt.assessment_snapshot
+    quiz_questions = {
+        str(q.id): q for q in (_scoring_questions(snapshot) if snapshot else (attempt.quiz.questions if attempt.quiz else []))
+    }
     results = []
 
     if answers:
@@ -479,7 +519,13 @@ def get_attempt_detail(
             }
 
     quiz_detail = None
-    if attempt.quiz:
+    if snapshot:
+        quiz_detail = {key: snapshot[key] for key in ("id", "title", "class_id")}
+        quiz_detail["questions"] = [
+            {key: value for key, value in item.items() if key != "grading_answer"}
+            for item in snapshot["questions"]
+        ]
+    elif attempt.quiz:
         quiz_detail = {
             "id": str(attempt.quiz.id),
             "title": attempt.quiz.title,
@@ -490,6 +536,7 @@ def get_attempt_detail(
             ],
         }
 
+    passing = snapshot["passing_percentage"] if snapshot else (attempt.quiz.passing_percentage if attempt.quiz else None)
     return {
         "id": str(attempt.id),
         "attempt_id": str(attempt.id),
@@ -497,11 +544,12 @@ def get_attempt_detail(
         "student_id": str(attempt.student_id),
         "viewer_role": viewer_role,
         "class_id": str(attempt.quiz.class_id) if attempt.quiz and attempt.quiz.class_id else None,
-        "quiz_title": attempt.quiz.title if attempt.quiz else "Quiz",
+        "quiz_title": quiz_detail["title"] if quiz_detail else "Quiz",
+        "evidence_status": "recorded" if snapshot else "legacy_unverified",
         "quiz_version": attempt.quiz_version,
         "score": attempt.score,
         "score_ratio": round(attempt.score / 100.0, 4) if attempt.score is not None else None,
-        "passing_ratio": round(attempt.quiz.passing_percentage / 100.0, 4) if (attempt.quiz and attempt.quiz.passing_percentage is not None) else None,
+        "passing_ratio": round(passing / 100.0, 4) if passing is not None else None,
         "topic_scores": json.loads(attempt.topic_scores) if attempt.topic_scores else {},
         "completed": attempt.completed,
         "completed_at": attempt.completed_at.isoformat() if attempt.completed_at else None,
@@ -940,7 +988,12 @@ def update_quiz_metadata(
     if payload.document_id is not None:
         doc = access.owned_document(db, str(payload.document_id), current_user)
         quiz.document_id = doc.id
-    if payload.time_limit_minutes is not None:
+    if "time_limit_minutes" in payload.model_fields_set and payload.time_limit_minutes != quiz.time_limit_minutes:
+        db.query(Quiz.id).filter(Quiz.id == quiz.id).with_for_update().one()
+        if db.query(QuizAttempt.id).filter(
+            QuizAttempt.quiz_id == quiz.id, QuizAttempt.deadline_at.is_not(None)
+        ).first():
+            raise HTTPException(status_code=409, detail="The time limit is fixed once a timed attempt has been issued.")
         quiz.time_limit_minutes = payload.time_limit_minutes
     if payload.passing_percentage is not None:
         quiz.passing_percentage = payload.passing_percentage
@@ -1061,6 +1114,11 @@ def get_quiz_student(
 ):
     """Students retrieve approved questions (answer keys and drafts strictly hidden)."""
     quiz = access.enrolled_quiz(db, quiz_id, current_user)
+    if quiz.time_limit_minutes:
+        return {
+            "id": str(quiz.id), "title": quiz.title, "class_id": str(quiz.class_id),
+            "time_limit_minutes": quiz.time_limit_minutes, "questions": [],
+        }
     available_questions = quiz_service.available_questions_for_student(
         db, quiz, str(current_user.id), str(quiz.class_id)
     )
@@ -1073,6 +1131,53 @@ def get_quiz_student(
         "questions": [_question_out(q, include_answer=False) for q in available_questions],
         "held_question_count": held_question_count,
     }
+
+
+@router.post("/{quiz_id}/start")
+def start_controlled_attempt(
+    quiz_id: str,
+    db: DbDep,
+    current_user: CurrentUser,
+    _student: Annotated[None, RequireStudent],
+):
+    quiz = access.enrolled_quiz(db, quiz_id, current_user)
+    db.query(User.id).filter(User.id == current_user.id).with_for_update().one()
+    db.refresh(quiz, with_for_update=True)
+    if quiz.status != ReviewStatus.approved or not quiz.time_limit_minutes or quiz.time_limit_minutes < 1:
+        raise HTTPException(status_code=409, detail="A timed attempt is unavailable for this quiz.")
+    now = datetime.utcnow()
+    attempt = db.query(QuizAttempt).filter(
+        QuizAttempt.quiz_id == quiz.id, QuizAttempt.student_id == current_user.id,
+        QuizAttempt.deadline_at.is_not(None),
+    ).first()
+    if attempt is not None:
+        if attempt.completed:
+            raise HTTPException(status_code=409, detail="You already submitted this timed assessment.")
+        if attempt.deadline_at <= now:
+            raise HTTPException(status_code=410, detail="The timed assessment has expired.")
+    else:
+        questions = quiz_service.available_questions_for_student(db, quiz, str(current_user.id), str(quiz.class_id))
+        if not questions:
+            raise HTTPException(status_code=409, detail="No questions are available for this timed assessment.")
+        attempt = QuizAttempt(
+            student_id=current_user.id, quiz_id=quiz.id, quiz_version=quiz.version, completed=False,
+            started_at=now, deadline_at=now + timedelta(minutes=quiz.time_limit_minutes),
+            assessment_snapshot=_snapshot_quiz(quiz, questions),
+        )
+        db.add(attempt)
+        db.flush()
+    snapshot = attempt.assessment_snapshot
+    response = {
+        "id": snapshot["id"], "title": snapshot["title"], "class_id": snapshot["class_id"],
+        "attempt_id": str(attempt.id), "deadline_at": attempt.deadline_at.isoformat() + "Z",
+        "time_limit_minutes": quiz.time_limit_minutes,
+        "questions": [
+            {key: item[key] for key in ("id", "question_text", "options", "question_type", "question_order", "points", "topic", "difficulty")}
+            for item in snapshot["questions"]
+        ],
+    }
+    db.commit()
+    return response
 
 
 def _claim_submission(db: Session, quiz: Quiz, student: User, answers_json: str) -> QuizAttempt:
@@ -1138,8 +1243,27 @@ async def submit_attempt(
             detail="Answer at least one question before submitting.",
         )
 
-    # Validate that question IDs belong to this quiz
-    quiz_question_ids = {str(q.id) for q in quiz.questions}
+    db.query(User.id).filter(User.id == current_user.id).with_for_update().one()
+    db.refresh(quiz, with_for_update=True)
+    if quiz.status != ReviewStatus.approved:
+        raise HTTPException(status_code=403, detail="This quiz is no longer available.")
+    if payload.attempt_id is not None:
+        attempt = db.get(QuizAttempt, payload.attempt_id, with_for_update=True)
+        if attempt is None or attempt.student_id != current_user.id or attempt.quiz_id != quiz.id or attempt.deadline_at is None:
+            raise HTTPException(status_code=404, detail="Timed attempt not found.")
+        if attempt.completed:
+            return {"attempt_id": str(attempt.id)}
+        if attempt.deadline_at <= datetime.utcnow():
+            raise HTTPException(status_code=410, detail="The timed assessment has expired.")
+        snapshot = attempt.assessment_snapshot
+        questions = _scoring_questions(snapshot)
+    else:
+        if quiz.time_limit_minutes:
+            raise HTTPException(status_code=409, detail="Start the timed assessment before submitting.")
+        attempt = None
+        questions = quiz_service.available_questions_for_student(db, quiz, str(current_user.id), str(quiz.class_id))
+        snapshot = _snapshot_quiz(quiz, questions)
+    quiz_question_ids = {str(q.id) for q in questions}
     for q_id_key in payload.answers.keys():
         if str(q_id_key) not in quiz_question_ids:
             raise HTTPException(
@@ -1149,13 +1273,18 @@ async def submit_attempt(
 
     answers = {str(k): v for k, v in payload.answers.items()}
     answers_json = json.dumps(answers, sort_keys=True)
-    attempt = _claim_submission(db, quiz, current_user, answers_json)
+    if attempt is None:
+        attempt = _claim_submission(db, quiz, current_user, answers_json)
+        attempt.assessment_snapshot = snapshot
+    else:
+        attempt.answers = answers_json
     if x_client_timezone:
         capture_client_timezone(current_user, x_client_timezone)
 
     try:
         result = await quiz_service.score_attempt(
-            db, quiz, str(current_user.id), str(quiz.class_id), answers, source_attempt_id=str(attempt.id)
+            db, quiz, str(current_user.id), str(quiz.class_id), answers,
+            source_attempt_id=str(attempt.id), questions=questions,
         )
 
         ai_candidates = result.get("ai_candidates")
@@ -1230,7 +1359,7 @@ async def submit_attempt(
 
         attempt_id_str = str(attempt.id)
         class_id_str = str(quiz.class_id) if quiz and quiz.class_id else None
-        passing_percentage = quiz.passing_percentage if quiz else None
+        passing_percentage = snapshot["passing_percentage"]
 
         db.commit()
     except HTTPException:

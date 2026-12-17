@@ -278,6 +278,7 @@ class ResponseCache(Base):
     response_text = Column(Text, nullable=False)
     chunk_ids_used = Column(ARRAY(UUID(as_uuid=True)), nullable=True)
     source_type = Column(Enum(SourceType), nullable=True)
+    evidence_key = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -469,6 +470,7 @@ class ChatMessage(Base):
     role = Column(String(20), nullable=False)
     content = Column(Text, nullable=False)
     source_type = Column(Enum(SourceType), nullable=True)
+    verification_status = Column(String(16), nullable=True)
     chunk_ids_used = Column(ARRAY(UUID(as_uuid=True)), nullable=True)
     flagged_by_student = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -607,6 +609,8 @@ class QuizAttempt(Base):
     completed = Column(Boolean, default=False)
     started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     completed_at = Column(DateTime, nullable=True)
+    deadline_at = Column(DateTime, nullable=True)
+    assessment_snapshot = Column(JSON, nullable=True)
 
     student_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id"), nullable=False)

@@ -1,7 +1,9 @@
+import hashlib
 import logging
 import os
 import tempfile
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.orm import Session
@@ -25,7 +27,7 @@ from backend.pipeline.parser import (
     extract_multi_image_structure,
     validate_document_content,
 )
-from backend.services import curriculum_extraction_service, ingestion_jobs, ingestion_runner
+from backend.services import curriculum_extraction_service, ingestion_jobs, ingestion_runner, source_archive
 
 logger = logging.getLogger(__name__)
 
@@ -161,15 +163,20 @@ async def upload_syllabus_documents(
 
     if len(files) > 1 and is_all_images:
         image_tuples: list[tuple[str, str]] = []
-        raw_contents: list[bytes] = []
+        originals: list[tuple[str, str, bytes]] = []
+        bytes_remaining = max_bytes
         temp_paths: list[str] = []
 
         try:
             for idx, f in enumerate(files):
                 clean_name = os.path.basename(f.filename or f"scan_page_{idx + 1}.jpg")
-                content = _read_capped(f, max_bytes)
-                raw_contents.append(content)
-                ext, _, _, _ = validate_document_content(content, clean_name)
+                content = _read_capped(f, bytes_remaining)
+                bytes_remaining -= len(content)
+                try:
+                    ext, mime_type, _, _ = validate_document_content(content, clean_name)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                originals.append((clean_name, mime_type, content))
 
                 tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
                 tmp.write(content)
@@ -179,10 +186,11 @@ async def upload_syllabus_documents(
                 image_tuples.append((tmp.name, clean_name))
 
             doc_structure = extract_multi_image_structure(image_tuples)
+            archive = source_archive.pack_scan(originals)
 
             doc = Document(
                 title=title,
-                filename=f"scanned_syllabus_{len(files)}_pages.jpg",
+                filename=f"scanned_syllabus_{len(files)}_pages.zip",
                 file_path=None,
                 subject=class_row.subject or None,
                 subject_id=resolved_subject_id,
@@ -191,15 +199,14 @@ async def upload_syllabus_documents(
                 class_id=class_row.id,
                 status=DocumentStatus.processing,
                 uploaded_by_id=current_user.id,
-                file_hash_sha256=doc_structure.sha256_hash,
-                mime_type="image/jpeg",
-                file_size_bytes=doc_structure.file_size_bytes,
+                file_hash_sha256=hashlib.sha256(archive).hexdigest(),
+                mime_type="application/zip",
+                file_size_bytes=len(archive),
             )
             db.add(doc)
             db.flush()
 
-            # Preserve composite/first page in DocumentFile
-            db.add(DocumentFile(document_id=doc.id, data=raw_contents[0], size_bytes=len(raw_contents[0])))
+            db.add(DocumentFile(document_id=doc.id, data=archive, size_bytes=len(archive)))
 
             # Extract and persist curriculum hierarchy candidates
             candidates = curriculum_extraction_service.extract_curriculum_hierarchy(
@@ -208,15 +215,14 @@ async def upload_syllabus_documents(
             curriculum_stats = {}
             if candidates and resolved_subject_id:
                 curriculum_stats = curriculum_extraction_service.persist_curriculum_candidates(
-                    db, doc, candidates
+                    db, doc, candidates, commit=False
                 )
-                doc.status = DocumentStatus.review_required
-            else:
-                doc.status = DocumentStatus.ready
+            doc.status = DocumentStatus.review_required if any(curriculum_stats.values()) else DocumentStatus.ready
 
             doc.processing_metadata = {
                 "multi_page_scan": True,
                 "pages_uploaded": len(files),
+                "original_pages_archived": len(files),
                 "curriculum_extracted": curriculum_stats,
             }
             db.commit()
@@ -305,15 +311,20 @@ def list_documents(
             "chapter_name": doc.chapter_name,
             "status": doc.status.value,
             "chunk_count": doc.chunk_count,
-            "file_hash_sha256": doc.file_hash_sha256,
+            "file_hash_sha256": None if _legacy_partial_scan(doc) else doc.file_hash_sha256,
             "mime_type": doc.mime_type,
-            "file_size_bytes": doc.file_size_bytes,
+            "file_size_bytes": None if _legacy_partial_scan(doc) else doc.file_size_bytes,
             "error_message": doc.error_message,
-            "processing_metadata": doc.processing_metadata or {},
+            "processing_metadata": {**(doc.processing_metadata or {}), "legacy_partial_scan": _legacy_partial_scan(doc)},
             "created_at": doc.created_at.isoformat(),
         }
         for doc in docs
     ]
+
+
+def _legacy_partial_scan(doc: Document) -> bool:
+    metadata = doc.processing_metadata or {}
+    return bool(metadata.get("multi_page_scan") and not metadata.get("original_pages_archived"))
 
 
 @router.get("/{document_id}/file")
@@ -328,12 +339,13 @@ def get_original_file(
     if file_row is None:
         raise HTTPException(status_code=404, detail="Original document binary is not found.")
 
+    disposition = "attachment" if doc.mime_type == "application/zip" else "inline"
     return Response(
         content=file_row.data,
         media_type=doc.mime_type or "application/octet-stream",
         headers={
-            "Content-Disposition": f'inline; filename="{doc.filename}"',
-            "X-SHA256-Checksum": doc.file_hash_sha256 or "",
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(doc.filename, safe='')}",
+            "X-SHA256-Checksum": hashlib.sha256(file_row.data).hexdigest(),
         },
     )
 

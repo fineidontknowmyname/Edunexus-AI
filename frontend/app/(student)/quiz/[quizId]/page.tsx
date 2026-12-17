@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { CheckCircle2, ListChecks, Lock, Send } from "lucide-react";
@@ -48,18 +48,53 @@ function QuizTakeInner() {
     return {};
   });
   const [result, setResult] = useState<QuizAttemptResult | null>(null);
+  const [timedQuiz, setTimedQuiz] = useState<QuizDetail | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<{ message: string; duplicate: boolean } | null>(null);
   const inFlight = useRef(false);
 
-  const quiz = quizQuery.data;
+  const quiz = timedQuiz ?? quizQuery.data;
+  const deadline = timedQuiz?.deadline_at ? Date.parse(timedQuiz.deadline_at) : null;
+  const expired = deadline !== null && now >= deadline;
+  const attemptKey = timedQuiz?.attempt_id
+    ? `quiz_in_progress_${timedQuiz.attempt_id}`
+    : `quiz_in_progress_${params.quizId}`;
+
+  useEffect(() => {
+    if (deadline === null) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [deadline]);
+
+  async function startTimedQuiz() {
+    setStarting(true);
+    setError(null);
+    try {
+      const attempt = await apiFetch<QuizDetail>(`/quizzes/${params.quizId}/start`, { method: "POST" });
+      let draft = {};
+      try {
+        draft = JSON.parse(sessionStorage.getItem(`quiz_in_progress_${attempt.attempt_id}`) ?? "{}");
+      } catch {
+        // The timed attempt can resume without browser storage.
+      }
+      setAnswers(draft);
+      setNow(Date.now());
+      setTimedQuiz(attempt);
+    } catch (err) {
+      setError({ message: errorMessage(err, "Could not open the assessment."), duplicate: false });
+    } finally {
+      setStarting(false);
+    }
+  }
 
   function handleSelectAnswer(questionId: string, val: string | string[]) {
     setAnswers((prev) => {
       const next = { ...prev, [questionId]: val };
       try {
-        sessionStorage.setItem(`quiz_in_progress_${params.quizId}`, JSON.stringify(next));
+        sessionStorage.setItem(attemptKey, JSON.stringify(next));
       } catch {
         // ignore storage errors
       }
@@ -71,7 +106,7 @@ function QuizTakeInner() {
   const backLabel = originParam === "recommendations" ? "Back to recommendations" : "All quizzes";
 
   async function handleSubmit() {
-    if (inFlight.current || !quiz) return;
+    if (inFlight.current || !quiz || expired) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -79,10 +114,10 @@ function QuizTakeInner() {
     try {
       const res = await apiFetch<QuizAttemptResult>(`/quizzes/${params.quizId}/attempt`, {
         method: "POST",
-        body: { answers },
+        body: { answers, ...(timedQuiz?.attempt_id ? { attempt_id: timedQuiz.attempt_id } : {}) },
       });
       try {
-        sessionStorage.removeItem(`quiz_in_progress_${params.quizId}`);
+        sessionStorage.removeItem(attemptKey);
       } catch {
         // ignore storage errors
       }
@@ -96,7 +131,7 @@ function QuizTakeInner() {
       const duplicate = err instanceof ApiError && err.status === 409;
       if (duplicate) {
         try {
-          sessionStorage.removeItem(`quiz_in_progress_${params.quizId}`);
+          sessionStorage.removeItem(attemptKey);
         } catch {
           // ignore
         }
@@ -123,6 +158,19 @@ function QuizTakeInner() {
     return (
       <PageContainer width="narrow">
         <PageSkeleton cards={3} />
+      </PageContainer>
+    );
+  }
+
+  if (quiz.time_limit_minutes && !timedQuiz) {
+    return (
+      <PageContainer width="narrow">
+        <PageHeader title={quiz.title} back={{ href: backHref, label: backLabel }} />
+        <p className="mb-4 text-sm text-muted">
+          You have {quiz.time_limit_minutes} minutes once you start. Leaving this page does not pause the timer.
+        </p>
+        {error && <Alert tone="danger">{error.message}</Alert>}
+        <Button onClick={startTimedQuiz} loading={starting}>Start or resume assessment</Button>
       </PageContainer>
     );
   }
@@ -171,6 +219,11 @@ function QuizTakeInner() {
         back={{ href: backHref, label: backLabel }}
       />
 
+      {deadline !== null && (
+        <div className="mb-4 text-sm text-muted">
+          {expired ? "Time expired." : `${Math.ceil((deadline - now) / 60_000)} min remaining`}
+        </div>
+      )}
       {Boolean(quiz.held_question_count && quiz.held_question_count > 0) && (
         <div className="mb-4 rounded-[2px] border border-warning/30 bg-warning/10 p-3.5 text-xs text-ink flex items-start gap-3">
           <Lock className="h-4 w-4 text-warning shrink-0 mt-0.5" />
@@ -219,7 +272,7 @@ function QuizTakeInner() {
                 total={total}
                 selected={answers[q.id] ?? null}
                 onSelect={(val) => handleSelectAnswer(q.id, val)}
-                disabled={submitting}
+                disabled={submitting || expired}
               />
             ))}
           </div>
@@ -261,7 +314,7 @@ function QuizTakeInner() {
               <Button
                 variant="primary"
                 onClick={() => setConfirmOpen(true)}
-                disabled={answered === 0 || (error?.duplicate ?? false) || confirmOpen}
+                disabled={answered === 0 || expired || (error?.duplicate ?? false) || confirmOpen}
                 loading={submitting}
                 icon={<Send className="h-4 w-4" aria-hidden />}
               >

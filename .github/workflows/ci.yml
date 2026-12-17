@@ -46,7 +46,7 @@ jobs:
       - name: Import check
         run: python -c "from backend.main import app; print(len(app.routes), 'routes')"
       - name: Security regressions
-        run: python -m pytest -q backend/tests/test_phase1_security.py backend/tests/test_safety_guard.py
+        run: python -m pytest -q backend/tests/test_phase1_security.py backend/tests/test_phase2_evidence.py backend/tests/test_chat_prompt_replay.py backend/tests/test_safety_guard.py
 
   frontend:
     runs-on: ubuntu-latest

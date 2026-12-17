@@ -689,6 +689,14 @@ def reorder_questions(db: Session, quiz: Quiz, question_ids: list[Any]) -> list[
 
 def delete_question(db: Session, question: QuizQuestion) -> None:
     """Safely deletes question if no student attempts reference it."""
+    db.query(Quiz.id).filter(Quiz.id == question.quiz_id).with_for_update().one()
+    open_attempt = db.query(QuizAttempt.id).filter(
+        QuizAttempt.quiz_id == question.quiz_id,
+        QuizAttempt.completed.is_(False),
+        QuizAttempt.deadline_at > datetime.now(timezone.utc).replace(tzinfo=None),
+    ).first()
+    if open_attempt is not None:
+        raise ValueError("Question deletion is unavailable while a timed attempt is open.")
     answers_count = db.query(QuizAttemptAnswer).filter(QuizAttemptAnswer.question_id == question.id).count()
     if answers_count > 0:
         raise ValueError(
@@ -1060,7 +1068,7 @@ async def generate_quiz(
         avoid_block=avoid_block,
     )
 
-    provider, model_idx = rag_service.get_llm_provider()
+    provider, model_idx = rag_service.get_llm_provider("assessment_draft")
     logger.info("Calling LLM for standard quiz (%d requested candidates)...", request_candidates_count)
 
     raw_output = None
@@ -1079,10 +1087,8 @@ async def generate_quiz(
             f"LLM failed to produce valid JSON after retries. Last output: {raw_output[:300] if raw_output else 'none'}"
         )
 
-    from backend.llm.model_pool import model_pool
 
     tokens_used = rag_service.estimate_tokens(prompt) + rag_service.estimate_tokens(raw_output or "")
-    model_pool.record_usage(model_idx, tokens_used)
     logger.info("Parsed %d candidate questions, ~%d tokens used", len(parsed), tokens_used)
 
     accepted_pairs: list[tuple[dict[str, Any], Chunk, str, str | None, uuid.UUID | None]] = []
@@ -1317,7 +1323,7 @@ async def regenerate_question(
         avoid_block=avoid_block,
     )
 
-    provider, model_idx = rag_service.get_llm_provider()
+    provider, model_idx = rag_service.get_llm_provider("assessment_draft")
     logger.info("Calling LLM to regenerate question %s (3 candidates requested)...", question.id)
 
     raw_output = None
@@ -1336,10 +1342,8 @@ async def regenerate_question(
             f"LLM failed to produce valid JSON after retries. Last output: {raw_output[:300] if raw_output else 'none'}"
         )
 
-    from backend.llm.model_pool import model_pool
 
     tokens_used = rag_service.estimate_tokens(prompt) + rag_service.estimate_tokens(raw_output or "")
-    model_pool.record_usage(model_idx, tokens_used)
 
     # Exclude the question being replaced from duplicate comparison
     existing_payloads_excl = [
@@ -1600,7 +1604,7 @@ async def generate_topic_quiz(
         content=content,
     )
 
-    provider, model_idx = rag_service.get_llm_provider()
+    provider, model_idx = rag_service.get_llm_provider("assessment_draft")
     print(f"[TOPIC QUIZ GEN] Requesting LLM generation for topic={canonical_topic!r} (requesting {request_candidates_count} items)...")
 
     raw_output = None
@@ -1619,7 +1623,6 @@ async def generate_topic_quiz(
             f"LLM failed to produce valid question JSON. Output: {raw_output[:300] if raw_output else 'none'}"
         )
 
-    from backend.llm.model_pool import model_pool
 
     # Validate each candidate item through the validation and grounding pipeline
     accepted_pairs: list[tuple[dict[str, Any], Chunk, str]] = []
@@ -1679,7 +1682,6 @@ async def generate_topic_quiz(
                     "reason": f"Dropped {rejected_replacements} replacement candidate(s) with missing or invalid source chunk ids",
                 })
     tokens_used = sum(rag_service.estimate_tokens(value) for value in prompt_inputs + output_texts)
-    model_pool.record_usage(model_idx, tokens_used)
     print(f"[TOPIC QUIZ GEN] LLM returned {total_candidates} candidate items (~{tokens_used} tokens)")
 
     for item in parsed:
@@ -1970,10 +1972,11 @@ async def score_attempt(
     class_id: str,
     answers: dict[str, str],
     source_attempt_id: str | None = None,
+    questions: list[QuizQuestion] | None = None,
 ) -> dict[str, Any]:
     print(f"[QUIZ SCORE] Scoring attempt for quiz={quiz.id} student={student_id}")
 
-    approved_questions = available_questions_for_student(db, quiz, student_id, class_id)
+    approved_questions = questions if questions is not None else available_questions_for_student(db, quiz, student_id, class_id)
     if not approved_questions:
         raise ValueError(
             "No questions are available on this quiz right now. Topics with an unresolved "
