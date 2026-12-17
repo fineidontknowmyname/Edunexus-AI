@@ -1,3 +1,13 @@
+## Account and curriculum access
+
+Public signup creates student accounts. An authorized database operator can grant educator or admin access to an approved, verified active student using `python -m backend.scripts.provision_role USER_UUID educator` from the repository root. Record the approval and check the configured database before running it. Use `admin` for an approved administrator. The operator workflow revokes existing refresh sessions and requires the user to sign in again.
+
+Class uploads use the class subject. An educator can attach learning materials to their own class. Publishing changes to a shared subject's curriculum requires subject ownership. Changing an item tied to an uploaded source also requires ownership of the source class.
+
+New access tokens are bound to refresh sessions. Logout revokes the current session. Password changes revoke other refresh sessions and issue a new session. Previously issued access tokens without a session identifier retain their original expiration. New password hashes cover all UTF-8 bytes. Existing bcrypt hashes still verify passwords up to 72 UTF-8 bytes. Plan account recovery for legacy users whose passwords exceeded that limit before rolling out the change.
+
+Use `backend/.env.test.example` to configure a disposable local test database. The Phase 1 tests require `EDUNEXUS_PHASE1_TEST_DATABASE_URL` for PostgreSQL integration coverage and create a fresh test schema. Before releasing, review existing educator/admin accounts and rotate any active credentials historically committed in test configuration.
+
 To clone a repository from GitHub specifically, you will use the standard Git workflow.
 
 A. Get the Repository URL from GitHub

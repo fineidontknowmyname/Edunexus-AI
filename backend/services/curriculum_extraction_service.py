@@ -14,6 +14,7 @@ from backend.models.db import (
     LearningObjective,
     PrerequisiteMap,
     ReviewStatus,
+    Subject,
     SyllabusSubtopic,
 )
 from backend.pipeline.parser import ExtractedDocumentStructure
@@ -246,6 +247,11 @@ def persist_curriculum_candidates(
     topics_created = 0
     subtopics_created = 0
     objectives_created = 0
+
+    if doc.subject_id is not None:
+        subject = db.get(Subject, doc.subject_id)
+        if subject is None or subject.created_by is None or subject.created_by != doc.uploaded_by_id:
+            return {"topics_created": 0, "subtopics_created": 0, "objectives_created": 0}
 
     for cand in candidates:
         topic_name = str(cand.get("topic", "")).strip()

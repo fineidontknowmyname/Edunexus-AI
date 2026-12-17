@@ -1,7 +1,6 @@
 "use client";
 
 import { DragEvent, FormEvent, Suspense, useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { CheckCircle2, FileText, FileUp, Loader2, Plus, School, Trash2, UploadCloud, XCircle } from "lucide-react";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useApi } from "../../lib/hooks/useApi";
@@ -176,7 +175,7 @@ function ClassMaterials({
   return (
     <>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <UploadCard activeClass={activeClass} subjects={subjects} onUploaded={reloadDocs} />
+        <UploadCard activeClass={activeClass} onUploaded={reloadDocs} />
         <div className="flex flex-col gap-6">
           <SyllabusChecklist classId={activeClass.id} documents={documents.data ?? []} />
           <CreateClassCard subjects={subjects} onCreated={onClassCreated} />
@@ -276,11 +275,9 @@ function ClassMaterials({
 
 function UploadCard({
   activeClass,
-  subjects,
   onUploaded,
 }: {
   activeClass: ClassRow;
-  subjects: Subject[];
   onUploaded: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -288,7 +285,6 @@ function UploadCard({
   const [fileError, setFileError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [title, setTitle] = useState("");
-  const [subjectId, setSubjectId] = useState(activeClass.subject_id ?? "");
   const [unit, setUnit] = useState(1);
   const [chapter, setChapter] = useState(1);
   const [chapterName, setChapterName] = useState("");
@@ -296,7 +292,6 @@ function UploadCard({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [job, setJob] = useState<{ id: string; title: string } | null>(null);
 
-  const effectiveSubject = subjectId || subjects[0]?.id || "";
 
   const { data: jobStatus, error: jobError } = usePoll<JobStatus>(job?.id ?? null, () => apiFetch<JobStatus>(`/documents/status/${job?.id}`), {
     intervalMs: 3000,
@@ -338,7 +333,6 @@ function UploadCard({
     formData.append("file", file);
     formData.append("class_id", activeClass.id);
     formData.append("title", title.trim() || file.name);
-    if (effectiveSubject) formData.append("subject_id", effectiveSubject);
     formData.append("unit", String(unit));
     formData.append("chapter", String(chapter));
     formData.append("chapter_name", chapterName);
@@ -404,18 +398,7 @@ function UploadCard({
         {fileError && <Alert tone="danger">{fileError}</Alert>}
 
         <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="e.g. Chapter 3: Process Scheduling" />
-        {subjects.length === 0 ? (
-          <Alert tone="warning" title="No subjects yet">
-            Create one on the{" "}
-            <Link href="/subjects" className="font-medium underline text-accent-red">Subjects</Link> page so topics can be tagged.
-          </Alert>
-        ) : (
-          <Select label="Subject" value={effectiveSubject} onChange={(e) => setSubjectId(e.target.value)}>
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </Select>
-        )}
+        <p className="text-xs text-muted">Class subject: {activeClass.subject ?? "Unassigned"}</p>
         <div className="grid grid-cols-2 gap-3">
           <Input label="Unit" type="number" min={1} value={unit} onChange={(e) => setUnit(Number(e.target.value))} />
           <Input label="Chapter" type="number" min={1} value={chapter} onChange={(e) => setChapter(Number(e.target.value))} />

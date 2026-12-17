@@ -1,6 +1,6 @@
 from datetime import datetime
 import json
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -24,13 +24,14 @@ class _OrmBase(BaseModel):
 class TokenData(BaseModel):
     user_id: UUID | None = None
     role: UserRole | None = None
+    session_id: UUID | None = None
 
 
 class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=72)
     full_name: str = Field(min_length=1, max_length=255)
-    role: UserRole = UserRole.student
+    role: Literal["student"] = "student"
 
 
 class UserLogin(BaseModel):

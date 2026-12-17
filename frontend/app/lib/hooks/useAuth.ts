@@ -53,10 +53,10 @@ export function useAuthActions() {
     hardNavigate(homeForRole(user.role));
   }
 
-  async function register(email: string, password: string, full_name: string, role: UserRole) {
+  async function register(email: string, password: string, full_name: string) {
     await apiFetch<User>("/auth/register", {
       method: "POST",
-      body: { email, password, full_name, role },
+      body: { email, password, full_name },
     });
     await login(email, password);
   }

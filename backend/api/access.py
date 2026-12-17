@@ -9,6 +9,7 @@ from backend.models.db import (
     ClassEnrollment,
     Document,
     IngestionJob,
+    PrerequisiteMap,
     Quiz,
     QuizQuestion,
     ReviewStatus,
@@ -154,6 +155,25 @@ def owned_subject(db: Session, subject_id, user: User) -> Subject:
             detail="Only the educator who created this subject can change it.",
         )
     return subject
+
+
+def class_upload_subject_id(class_row: Class, requested_id: str) -> uuid.UUID | None:
+    if requested_id and parse_uuid(requested_id, "Subject") != class_row.subject_id:
+        raise HTTPException(status_code=400, detail="The upload subject must match the class subject.")
+    return class_row.subject_id
+
+
+def editable_curriculum_topic(db: Session, topic_id, user: User) -> PrerequisiteMap:
+    topic = db.get(PrerequisiteMap, parse_uuid(topic_id, "Curriculum topic"))
+    if topic is None:
+        raise _not_found("Curriculum topic")
+    if topic.source_document_id is not None:
+        owned_document(db, topic.source_document_id, user)
+    if topic.subject_id is not None:
+        owned_subject(db, topic.subject_id, user)
+    elif topic.source_document_id is None:
+        raise _not_found("Curriculum topic")
+    return topic
 
 
 def owned_chunk(db: Session, chunk_id, user: User) -> Chunk:

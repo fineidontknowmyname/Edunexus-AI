@@ -2,7 +2,6 @@ import logging
 import os
 import tempfile
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.orm import Session
@@ -18,7 +17,6 @@ from backend.models.db import (
     DocumentFile,
     DocumentStatus,
     LearningObjective,
-    PrerequisiteMap,
     SyllabusSubtopic,
 )
 from backend.pipeline.parser import (
@@ -70,6 +68,7 @@ def upload_document(
     chapter_name: str = Form("", max_length=500),
 ):
     class_row = access.owned_class(db, class_id, current_user)
+    resolved_subject_id = access.class_upload_subject_id(class_row, subject_id)
 
     filename = os.path.basename(file.filename or "upload")
     max_bytes = get_settings().max_upload_mb * 1024 * 1024
@@ -100,15 +99,11 @@ def upload_document(
             "filename": existing_doc.filename,
         }
 
-    resolved_subject_id = class_row.subject_id
-    if subject_id:
-        resolved_subject_id = access.existing_subject(db, subject_id).id
-
     doc = Document(
         title=title,
         filename=filename,
         file_path=None,
-        subject=subject or class_row.subject or None,
+        subject=class_row.subject or None,
         subject_id=resolved_subject_id,
         unit=unit,
         chapter=chapter,
@@ -159,9 +154,7 @@ async def upload_syllabus_documents(
         raise HTTPException(status_code=400, detail="No files provided for syllabus upload.")
 
     max_bytes = get_settings().max_upload_mb * 1024 * 1024
-    resolved_subject_id = class_row.subject_id
-    if subject_id:
-        resolved_subject_id = access.existing_subject(db, subject_id).id
+    resolved_subject_id = access.class_upload_subject_id(class_row, subject_id)
 
     # If multiple images were uploaded, process them as a multi-page syllabus
     is_all_images = all(os.path.splitext(f.filename or "")[1].lower() in IMAGE_EXTENSIONS for f in files)
@@ -385,7 +378,9 @@ def approve_curriculum(
     _educator: Annotated[None, RequireEducator],
 ):
     """Faculty reviews and approves extracted curriculum items into canonical topics."""
-    access.owned_document(db, document_id, current_user)
+    doc = access.owned_document(db, document_id, current_user)
+    if doc.subject_id is not None:
+        access.owned_subject(db, doc.subject_id, current_user)
     try:
         return curriculum_extraction_service.approve_curriculum(
             db, document_id, topic_ids=payload.topic_ids
@@ -403,7 +398,9 @@ def reject_curriculum(
     _educator: Annotated[None, RequireEducator],
 ):
     """Faculty rejects extracted curriculum items."""
-    access.owned_document(db, document_id, current_user)
+    doc = access.owned_document(db, document_id, current_user)
+    if doc.subject_id is not None:
+        access.owned_subject(db, doc.subject_id, current_user)
     try:
         return curriculum_extraction_service.reject_curriculum(
             db, document_id, topic_ids=payload.topic_ids
@@ -421,9 +418,7 @@ def update_curriculum_topic(
     _educator: Annotated[None, RequireEducator],
 ):
     """Faculty edits an extracted topic candidate."""
-    topic = db.get(PrerequisiteMap, UUID(topic_id))
-    if topic is None:
-        raise HTTPException(status_code=404, detail="Curriculum topic not found.")
+    topic = access.editable_curriculum_topic(db, topic_id, current_user)
 
     if payload.topic is not None:
         topic.topic = payload.topic[:500]
@@ -445,9 +440,12 @@ def update_curriculum_subtopic(
     _educator: Annotated[None, RequireEducator],
 ):
     """Faculty edits an extracted subtopic candidate."""
-    subtopic = db.get(SyllabusSubtopic, UUID(subtopic_id))
+    subtopic = db.get(SyllabusSubtopic, access.parse_uuid(subtopic_id, "Curriculum subtopic"))
     if subtopic is None:
         raise HTTPException(status_code=404, detail="Curriculum subtopic not found.")
+    access.editable_curriculum_topic(db, subtopic.topic_id, current_user)
+    if subtopic.source_document_id is not None:
+        access.owned_document(db, subtopic.source_document_id, current_user)
 
     if payload.name is not None:
         subtopic.name = payload.name[:255]
@@ -467,9 +465,12 @@ def update_curriculum_objective(
     _educator: Annotated[None, RequireEducator],
 ):
     """Faculty edits an extracted learning objective candidate."""
-    obj = db.get(LearningObjective, UUID(objective_id))
+    obj = db.get(LearningObjective, access.parse_uuid(objective_id, "Learning objective"))
     if obj is None:
         raise HTTPException(status_code=404, detail="Learning objective not found.")
+    access.editable_curriculum_topic(db, obj.topic_id, current_user)
+    if obj.source_document_id is not None:
+        access.owned_document(db, obj.source_document_id, current_user)
 
     if payload.statement is not None:
         obj.statement = payload.statement

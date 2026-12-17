@@ -1,0 +1,170 @@
+import os
+from uuid import uuid4
+
+import bcrypt
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+from backend.core.cookies import ACCESS_COOKIE
+from backend.core.database import get_db
+from backend.core.security import create_access_token, hash_password, verify_password
+from backend.main import app
+from backend.models.db import (
+    Base, Category, Class, Document, LearningObjective, PrerequisiteMap,
+    RefreshToken, Subject, SyllabusSubtopic, User, UserRole,
+)
+
+
+def test_new_password_hash_distinguishes_long_unicode_suffixes():
+    password = "é" * 40 + "abc"
+    hashed = hash_password(password)
+    assert verify_password(password, hashed)
+    assert not verify_password("é" * 40 + "xyz", hashed)
+    legacy = bcrypt.hashpw(b"legacy-password", bcrypt.gensalt(rounds=4)).decode()
+    assert verify_password("legacy-password", legacy)
+    assert not verify_password(password, legacy)
+
+
+@pytest.mark.parametrize("role", ["educator", "admin"])
+def test_public_registration_rejects_privileged_role(role):
+    response = TestClient(app).post("/api/v1/auth/register", json={
+        "full_name": "Phase 1 student", "email": "candidate@example.com",
+        "password": "test-password", "role": role,
+    })
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "role"]
+
+
+@pytest.fixture(scope="module")
+def security_engine():
+    raw_url = os.environ.get("EDUNEXUS_PHASE1_TEST_DATABASE_URL")
+    if not raw_url:
+        pytest.skip("Set EDUNEXUS_PHASE1_TEST_DATABASE_URL for isolated PostgreSQL checks.")
+    url = make_url(raw_url)
+    if url.get_backend_name() != "postgresql" or "test" not in (url.database or ""):
+        pytest.fail("Phase 1 checks require a dedicated PostgreSQL test database.")
+    schema = f"phase1_{uuid4().hex}"
+    admin = create_engine(url)
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    tables = (
+        User, RefreshToken, Category, Subject, Class, Document,
+        PrerequisiteMap, SyllabusSubtopic, LearningObjective,
+    )
+    schema_created = False
+    try:
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f"CREATE SCHEMA {schema}")
+        schema_created = True
+        Base.metadata.create_all(engine, tables=[model.__table__ for model in tables])
+        yield engine
+    finally:
+        engine.dispose()
+        if schema_created:
+            with admin.begin() as connection:
+                connection.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
+        admin.dispose()
+
+
+@pytest.fixture
+def security_client(security_engine):
+    def isolated_db():
+        with Session(security_engine) as db:
+            yield db
+
+    app.dependency_overrides[get_db] = isolated_db
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_session_revocation_after_refresh_password_change_and_logout(security_client):
+    api = security_client
+    auth = "/api/v1/auth"
+    email = f"{uuid4().hex}@example.com"
+    initial = "test-password-one"
+    assert api.post(f"{auth}/register", json={
+        "full_name": "Phase 1 student", "email": email, "password": initial,
+    }).json()["role"] == "student"
+    assert api.post(f"{auth}/login", json={"email": email, "password": initial}).status_code == 200
+    first_access = api.cookies.get(ACCESS_COOKIE)
+    headers = {"X-CSRF-Token": api.cookies.get("edunexus_csrf")}
+    assert api.post(f"{auth}/refresh", headers=headers).status_code == 200
+    other_device = TestClient(app)
+    assert other_device.post(f"{auth}/login", json={"email": email, "password": initial}).status_code == 200
+    latest = api.cookies.get(ACCESS_COOKIE)
+    bearer = TestClient(app)
+    assert bearer.get(f"{auth}/me", headers={"Authorization": f"Bearer {first_access}"}).status_code == 401
+    assert bearer.get(f"{auth}/me", headers={"Authorization": f"Bearer {latest}"}).status_code == 200
+    assert api.patch(f"{auth}/me", headers={"Authorization": f"Bearer {latest}"}, json={
+        "full_name": "CSRF check",
+    }).status_code == 403
+    assert api.patch(f"{auth}/me", headers={
+        "X-CSRF-Token": api.cookies.get("edunexus_csrf"), "Origin": "https://outside.example",
+    }, json={"full_name": "Origin check"}).status_code == 403
+    assert api.post(f"{auth}/change-password", headers={"X-CSRF-Token": api.cookies.get("edunexus_csrf")}, json={
+        "current_password": initial, "new_password": "test-password-two",
+    }).status_code == 200
+    assert other_device.get(f"{auth}/me").status_code == 401
+    assert bearer.get(f"{auth}/me", headers={"Authorization": f"Bearer {latest}"}).status_code == 401
+    changed_access = api.cookies.get(ACCESS_COOKIE)
+    assert api.get(f"{auth}/me").status_code == 200
+    assert api.post(f"{auth}/logout", headers={"X-CSRF-Token": api.cookies.get("edunexus_csrf")}).status_code == 200
+    assert bearer.get(f"{auth}/me", headers={"Authorization": f"Bearer {changed_access}"}).status_code == 401
+
+
+def test_curriculum_edits_and_uploads_follow_class_and_subject_ownership(security_client, security_engine):
+    with Session(security_engine, expire_on_commit=False) as db:
+        owner, outsider = [
+            User(email=f"{uuid4().hex}@example.com", full_name="Educator", hashed_password="unused",
+                 role=UserRole.educator) for _ in range(2)
+        ]
+        db.add_all([owner, outsider])
+        db.flush()
+        category = Category(name="Computing", created_by=owner.id)
+        db.add(category)
+        db.flush()
+        subject = Subject(name="Databases", created_by=owner.id, category_id=category.id)
+        db.add(subject)
+        db.flush()
+        classroom = Class(name="Test class", subject_id=subject.id, subject=subject.name,
+                          join_code=uuid4().hex[:10], educator_id=owner.id)
+        db.add(classroom)
+        db.flush()
+        document = Document(title="Syllabus", filename="syllabus.pdf", class_id=classroom.id,
+                            subject_id=subject.id, uploaded_by_id=owner.id)
+        db.add(document)
+        db.flush()
+        topic = PrerequisiteMap(topic="Indexes", subject_id=subject.id, source_document_id=document.id)
+        db.add(topic)
+        db.flush()
+        subtopic = SyllabusSubtopic(name="B-trees", topic_id=topic.id, source_document_id=document.id)
+        objective = LearningObjective(statement="Explain indexes", topic_id=topic.id,
+                                      source_document_id=document.id)
+        db.add_all([subtopic, objective])
+        db.commit()
+
+    owner_headers = {"Authorization": f"Bearer {create_access_token(owner.id, owner.role.value)}"}
+    outsider_headers = {"Authorization": f"Bearer {create_access_token(outsider.id, outsider.role.value)}"}
+    base = "/api/v1/documents"
+    cases = [
+        ("topics", topic.id, {"topic": "Database indexes"}),
+        ("subtopics", subtopic.id, {"name": "Balanced trees"}),
+        ("objectives", objective.id, {"statement": "Compare index types"}),
+    ]
+    for item, item_id, update in cases:
+        path = f"{base}/curriculum/{item}"
+        assert security_client.put(f"{path}/{item_id}", headers=outsider_headers, json=update).status_code == 404
+        assert security_client.put(f"{path}/invalid", headers=owner_headers, json=update).status_code == 404
+        assert security_client.put(f"{path}/{item_id}", headers=owner_headers, json=update).status_code == 200
+
+    data = {"class_id": str(classroom.id), "subject_id": str(uuid4()), "title": "Notes"}
+    for route, field in (("upload", "file"), ("syllabus-upload", "files")):
+        response = security_client.post(
+            f"{base}/{route}", headers=owner_headers, data=data,
+            files={field: ("test.pdf", b"unread document", "application/pdf")},
+        )
+        assert response.status_code == 400

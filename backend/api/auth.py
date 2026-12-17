@@ -8,7 +8,6 @@ from backend.api.dependencies import CurrentUser
 from backend.core import cookies
 from backend.core.database import get_db
 from backend.core.rate_limit import check, hit, rate_limit
-from backend.core.security import create_access_token
 from backend.models import schemas
 from backend.services import auth_service
 
@@ -33,7 +32,6 @@ def register(payload: schemas.UserCreate, db: DbDep):
         email=payload.email,
         password=payload.password,
         full_name=payload.full_name,
-        role=payload.role,
     )
 
 
@@ -68,8 +66,7 @@ def refresh(request: Request, response: Response, db: DbDep):
     if raw_refresh is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No active session.")
 
-    user, new_refresh = auth_service.rotate_refresh_token(db, raw_refresh)
-    new_access = create_access_token(user_id=user.id, role=user.role.value)
+    user, new_access, new_refresh = auth_service.rotate_refresh_token(db, raw_refresh)
     csrf_token = secrets.token_urlsafe(32)
     cookies.set_auth_cookies(response, new_access, new_refresh, csrf_token, user.role.value)
     return {"user": user}
@@ -98,14 +95,13 @@ def update_me(payload: schemas.ProfileUpdate, db: DbDep, current_user: CurrentUs
 def change_password(
     payload: schemas.ChangePasswordRequest, db: DbDep, current_user: CurrentUser, response: Response
 ):
-    auth_service.change_password(
+    access_token, refresh_token = auth_service.change_password(
         db=db,
         user=current_user,
         current_password=payload.current_password,
         new_password=payload.new_password,
     )
-    access_token, refresh_token = auth_service.issue_session(db, current_user)
     cookies.set_auth_cookies(
         response, access_token, refresh_token, secrets.token_urlsafe(32), current_user.role.value
     )
-    return {"message": "Password changed. Other devices have been signed out."}
+    return {"message": "Password changed. Other sessions were revoked. Older access tokens expire on schedule."}
