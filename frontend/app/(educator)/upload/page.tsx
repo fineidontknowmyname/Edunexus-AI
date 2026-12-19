@@ -299,6 +299,7 @@ function UploadCard({
   });
 
   const jobDone = jobStatus?.status === "ready" || jobStatus?.status === "failed";
+  const needsReview = jobStatus?.document_status === "review_required";
   useEffect(() => {
     if (jobDone) onUploaded();
   }, [jobDone, onUploaded]);
@@ -430,7 +431,7 @@ function UploadCard({
         <div className="mt-5 rounded-[2px] border border-line bg-surface2 p-4" aria-live="polite">
           <p className="truncate font-serif text-[15px] text-ink">{job.title}</p>
           <ol className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            {["Uploaded", "Indexing", "Ready"].map((label, i) => {
+            {["Uploaded", "Indexing", needsReview ? "Needs review" : "Ready"].map((label, i) => {
               const done = step > i || (step === 2 && i === 2);
               const current = step === i;
               return (
@@ -445,7 +446,9 @@ function UploadCard({
             })}
           </ol>
           {jobStatus?.status === "ready" && (
-            <p className="mt-2 text-xs text-secondary">{jobStatus.chunk_count ?? 0} passages indexed. Students can ask about this now.</p>
+            <p className="mt-2 text-xs text-secondary">
+              {jobStatus.chunk_count ?? 0} passages indexed. {needsReview ? "Curriculum candidates are awaiting educator review." : "Students can ask about this now."}
+            </p>
           )}
           {jobStatus?.status === "failed" && (
             <p className="mt-2 flex items-start gap-1.5 text-xs text-danger">

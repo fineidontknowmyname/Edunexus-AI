@@ -179,9 +179,11 @@ def status_payload(db: Session, job_id: str) -> dict | None:
         IngestionJobStatus.done: "ready",
         IngestionJobStatus.failed: "failed",
     }[job.status]
+    document = db.get(Document, job.document_id) if job.status == IngestionJobStatus.done else None
     return {
         "document_id": str(job.document_id),
         "status": external,
+        "document_status": document.status.value if document is not None else None,
         "chunk_count": job.chunk_count or 0,
         "detail": (
             "The upload could not be processed. The original file is preserved."

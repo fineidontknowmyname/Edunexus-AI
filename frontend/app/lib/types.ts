@@ -75,7 +75,7 @@ export interface MisconceptionRule {
   question_keywords: string[];
 }
 
-export type DocumentStatus = "pending" | "processing" | "ready" | "failed";
+export type DocumentStatus = "pending" | "processing" | "review_required" | "ready" | "failed";
 
 export interface DocumentRow {
   id: string;
@@ -107,6 +107,7 @@ export interface UploadJobResponse {
 export interface JobStatus {
   document_id: string;
   status: "processing" | "ready" | "failed";
+  document_status?: DocumentStatus | null;
   detail?: string | null;
   chunk_count?: number;
 }
