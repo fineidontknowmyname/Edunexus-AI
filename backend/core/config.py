@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     youtube_api_key: str = ""
 
     jwt_secret: str = DEFAULT_JWT_SECRET
+    educator_signup_code: SecretStr = SecretStr("")
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 30
 

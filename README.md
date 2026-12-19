@@ -25,7 +25,7 @@ For an erasure request, the institution should first verify the requester and id
 
 ## Account and curriculum access
 
-Public signup creates student accounts. An authorized database operator can grant educator or admin access to an approved, verified active student using `python -m backend.scripts.provision_role USER_UUID educator` from the repository root. Record the approval and check the configured database before running it. Use `admin` for an approved administrator. The operator workflow revokes existing refresh sessions and requires the user to sign in again.
+Signup offers Student and Educator. Educators need the code configured in `EDUCATOR_SIGNUP_CODE` in `backend/.env`. Use a random URL-safe value of at least 24 characters and share it privately with approved educators. Clear the setting and restart the backend to turn educator self-signup off. An authorized database operator can grant educator or admin access to an approved, verified active student using `python -m backend.scripts.provision_role USER_UUID educator` from the repository root. Use `admin` for an approved administrator. The operator workflow revokes existing refresh sessions and requires the user to sign in again.
 
 Administrators land on `/admin/accounts` after sign-in. Use **Teachers** or **Students** to list and create accounts for that role. The form accepts an initial password and the server stores its hash. Users can change their password after signing in.
 

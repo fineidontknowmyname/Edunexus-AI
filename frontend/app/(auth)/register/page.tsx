@@ -11,6 +11,8 @@ import { Alert } from "../../components/ui/Feedback";
 
 export default function RegisterPage() {
   const { register } = useAuthActions();
+  const [role, setRole] = useState<"student" | "educator" | null>(null);
+  const [educatorCode, setEducatorCode] = useState("");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -19,10 +21,11 @@ export default function RegisterPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (!role || loading) return;
     setError(null);
     setLoading(true);
     try {
-      await register(email, password, fullName);
+      await register(email, password, fullName, role, role === "educator" ? educatorCode.trim() : undefined);
     } catch (err) {
       setError(errorMessage(err, "Registration failed. Please check your details and try again."));
       setLoading(false);
@@ -44,7 +47,28 @@ export default function RegisterPage() {
       </div>
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <p className="text-xs text-muted">Public registration creates a student account. Contact your EduNexus administrator for educator access.</p>
+        <fieldset disabled={loading}>
+          <legend className="mb-2 font-mono text-xs uppercase tracking-wide text-ink">Account type</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(["student", "educator"] as const).map((value) => (
+              <label key={value} className="flex cursor-pointer items-center gap-2 rounded-sm border border-line p-3 text-sm text-ink has-checked:border-accent-red">
+                <input
+                  type="radio" name="account_type" value={value} required checked={role === value}
+                  onChange={() => { setRole(value); setEducatorCode(""); setError(null); }}
+                />
+                {value === "student" ? "Student" : "Educator"}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        {role === "educator" && (
+          <PasswordInput
+            id="educator_code" label="Educator signup code" required minLength={24}
+            pattern="[A-Za-z0-9_\\-]+" autoComplete="off" disabled={loading}
+            value={educatorCode} onChange={(e) => setEducatorCode(e.target.value)}
+            hint="Ask your EduNexus administrator for the signup code."
+          />
+        )}
 
         <Input
           id="full_name"

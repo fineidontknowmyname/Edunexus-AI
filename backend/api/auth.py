@@ -6,9 +6,11 @@ from sqlalchemy.orm import Session
 
 from backend.api.dependencies import CurrentUser
 from backend.core import cookies
+from backend.core.config import get_settings
 from backend.core.database import get_db
 from backend.core.rate_limit import check, hit, rate_limit
 from backend.models import schemas
+from backend.models.db import UserRole
 from backend.services import auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -26,12 +28,24 @@ ProfileRateLimit = Depends(rate_limit("auth-profile", max_requests=20, window_se
 
 
 @router.post("/register", response_model=schemas.UserRead, status_code=201, dependencies=[RegisterRateLimit])
-def register(payload: schemas.UserCreate, db: DbDep):
+def register(
+    payload: schemas.UserCreate,
+    db: DbDep,
+    signup_code: Annotated[str, Header(alias="X-Educator-Signup-Code")] = "",
+):
+    if payload.role == "educator":
+        expected = get_settings().educator_signup_code.get_secret_value()
+        if len(expected) < 24 or not secrets.compare_digest(expected.encode(), signup_code.encode()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Use a valid educator signup code from your EduNexus administrator.",
+            )
     return auth_service.register_user(
         db=db,
         email=payload.email,
         password=payload.password,
         full_name=payload.full_name,
+        role=UserRole(payload.role),
     )
 
 

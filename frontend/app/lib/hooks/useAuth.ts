@@ -54,10 +54,14 @@ export function useAuthActions() {
     hardNavigate(homeForRole(user.role));
   }
 
-  async function register(email: string, password: string, full_name: string) {
+  async function register(
+    email: string, password: string, full_name: string,
+    role: "student" | "educator", educatorCode?: string,
+  ) {
     await apiFetch<User>("/auth/register", {
       method: "POST",
-      body: { email, password, full_name },
+      body: { email, password, full_name, role },
+      headers: educatorCode ? { "X-Educator-Signup-Code": educatorCode } : undefined,
     });
     await login(email, password);
   }

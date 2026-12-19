@@ -7,11 +7,13 @@ from uuid import uuid4
 import bcrypt
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from backend.core.cookies import ACCESS_COOKIE
+from backend.core.config import get_settings
 from backend.core.database import get_db
 from backend.core.security import create_access_token, hash_password, verify_password
 from backend.main import app
@@ -32,14 +34,42 @@ def test_new_password_hash_distinguishes_long_unicode_suffixes():
     assert not verify_password(password, legacy)
 
 
-@pytest.mark.parametrize("role", ["educator", "admin"])
-def test_public_registration_rejects_privileged_role(role):
+def test_public_registration_rejects_admin_role():
     response = TestClient(app).post("/api/v1/auth/register", json={
         "full_name": "Phase 1 student", "email": "candidate@example.com",
-        "password": "test-password", "role": role,
+        "password": "test-password", "role": "admin",
     })
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "role"]
+
+
+def test_public_registration_checks_educator_code_before_assigning_role(monkeypatch):
+    from backend.services import auth_service
+
+    submitted_roles = []
+
+    def register_user(*, db, email, password, full_name, role):
+        submitted_roles.append(role)
+        return {
+            "id": uuid4(), "email": email, "full_name": full_name,
+            "role": role, "is_active": True, "created_at": datetime.utcnow(),
+        }
+
+    monkeypatch.setattr(auth_service, "register_user", register_user)
+    code = "educator-code-for-test-only"
+    settings = get_settings()
+    payload = {"full_name": "Candidate", "email": "candidate@example.com", "password": "test-password"}
+    path = "/api/v1/auth/register"
+    client = TestClient(app, client=("198.51.100.5", 50600))
+
+    monkeypatch.setattr(settings, "educator_signup_code", SecretStr(""))
+    assert client.post(path, json={**payload, "role": "educator"}, headers={"X-Educator-Signup-Code": code}).status_code == 403
+    monkeypatch.setattr(settings, "educator_signup_code", SecretStr(code))
+    assert client.post(path, json={**payload, "role": "educator"}).status_code == 403
+    assert client.post(path, json={**payload, "role": "educator"}, headers={"X-Educator-Signup-Code": "wrong"}).status_code == 403
+    assert client.post(path, json={**payload, "role": "educator"}, headers={"X-Educator-Signup-Code": code}).json()["role"] == "educator"
+    assert client.post(path, json=payload).json()["role"] == "student"
+    assert submitted_roles == [UserRole.educator, UserRole.student]
 
 
 @pytest.fixture(scope="module")
