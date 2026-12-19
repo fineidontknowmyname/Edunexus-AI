@@ -41,6 +41,7 @@ export function useAuth(): UseAuthState {
 }
 
 export function homeForRole(role: UserRole | null | undefined): string {
+  if (role === "admin") return "/admin/accounts";
   return role === "educator" ? EDUCATOR_HOME : STUDENT_HOME;
 }
 

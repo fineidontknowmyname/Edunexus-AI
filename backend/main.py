@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from backend.api.auth import router as auth_router
+from backend.api.accounts import router as accounts_router
 from backend.api.chat import router as chat_router
 from backend.api.classes import router as classes_router
 from backend.api.context import router as context_router
@@ -102,6 +103,7 @@ app.add_middleware(
 app.add_middleware(TrailingSlashMiddleware)
 
 app.include_router(auth_router,      prefix="/api/v1")
+app.include_router(accounts_router,  prefix="/api/v1")
 app.include_router(chat_router,      prefix="/api/v1")
 app.include_router(classes_router,   prefix="/api/v1")
 app.include_router(context_router,   prefix="/api/v1")

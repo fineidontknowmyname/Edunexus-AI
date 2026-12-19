@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.config import get_settings
@@ -23,6 +24,8 @@ def register_user(
     email: str,
     password: str,
     full_name: str,
+    *,
+    role: UserRole = UserRole.student,
 ) -> dict:
 
     existing = db.query(User).filter(User.email == email.lower()).first()
@@ -39,12 +42,14 @@ def register_user(
         email=email.lower(),
         hashed_password=hashed,
         full_name=full_name,
-        role=UserRole.student,
+        role=role,
     )
     db.add(user)
-    db.flush()
-
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An account with that email already exists.") from None
     db.refresh(user)
 
     print(f"[AUTH SUCCESS] Registered user {user.id} (role={user.role.value})")

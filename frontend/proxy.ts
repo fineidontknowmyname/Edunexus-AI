@@ -9,6 +9,7 @@ const EDUCATOR_PREFIXES = ["/overview", "/subjects", "/upload", "/insights", "/q
 const STUDENT_PREFIXES = ["/home", "/chat", "/path", "/progress", "/quiz"];
 
 function homeFor(role: string | undefined) {
+  if (role === "admin") return "/admin/accounts";
   return role === "educator" ? "/overview" : "/home";
 }
 
@@ -37,6 +38,10 @@ export function proxy(request: NextRequest) {
 
   if (!signedIn) {
     return NextResponse.redirect(new URL("/login", request.url));
+  }
+
+  if (matchesPrefix(pathname, "/admin") && role !== "admin") {
+    return NextResponse.redirect(new URL(homeFor(role), request.url));
   }
 
   if (EDUCATOR_PREFIXES.some((p) => matchesPrefix(pathname, p)) && role !== "educator") {
