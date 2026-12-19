@@ -103,6 +103,7 @@ export function TopicQuizPrepModal({
           topic: context.topic,
           topic_id: context.topic_id || undefined,
           num_questions: 5,
+          recommendation_id: recData?.id ?? undefined,
         },
       });
 

@@ -7,6 +7,7 @@ import {
   Plus,
 } from "lucide-react";
 import { useApi } from "../../lib/hooks/useApi";
+import { apiFetch, errorMessage } from "../../lib/api";
 import type { RecommendationResponse, RecommendationVideo } from "../../lib/types";
 import { getRecommendationPresentation } from "../../lib/recommendationPresentation";
 import { Button, ButtonLink } from "../ui/Button";
@@ -40,6 +41,8 @@ export function RecommendationPanel({
   const [activeVideo, setActiveVideo] = useState<RecommendationVideo | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [prepModalOpen, setPrepModalOpen] = useState(false);
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const [dismissError, setDismissError] = useState<string | null>(null);
 
   if (rec.error) {
     return (
@@ -62,6 +65,9 @@ export function RecommendationPanel({
   }
 
   const data = rec.data;
+  if (data.id && dismissedId === data.id) {
+    return <Alert tone="success">Recommendation dismissed. You can still choose another topic on your learning path.</Alert>;
+  }
   const presentation = getRecommendationPresentation(data.mode, data.reason);
   const hasNotes = (data.notes || []).length > 0;
   const hasVideos = (data.videos || []).length > 0;
@@ -71,6 +77,20 @@ export function RecommendationPanel({
 
   return (
     <div className="mt-4 rounded-[2px] border border-line bg-surface p-4">
+      {dismissError && <Alert tone="danger">{dismissError}</Alert>}
+      {data.id && (
+        <Button variant="outline" size="sm" onClick={async () => {
+          const id = data.id;
+          if (!id) return;
+          setDismissError(null);
+          try {
+            await apiFetch(`/recommendations/${id}/dismiss`, { method: "POST" });
+            setDismissedId(id);
+          } catch (error) {
+            setDismissError(errorMessage(error, "Could not dismiss the recommendation."));
+          }
+        }}>Dismiss recommendation</Button>
+      )}
       {/* Prerequisite Advisory Notice */}
       {data.prerequisite_advisory && (
         <div className="mb-4 flex flex-col gap-2 rounded-[2px] border border-line bg-surface2 p-3 text-xs sm:flex-row sm:items-center sm:justify-between">

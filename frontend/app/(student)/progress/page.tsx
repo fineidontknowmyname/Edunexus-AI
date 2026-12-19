@@ -1,6 +1,9 @@
 "use client";
 
 import { BarChart3, CalendarClock, Clock, Flame, Target } from "lucide-react";
+import { useState } from "react";
+import { apiFetch, errorMessage } from "../../lib/api";
+import { Button } from "../../components/ui/Button";
 import { useApi } from "../../lib/hooks/useApi";
 import { percent, plural } from "../../lib/format";
 import type { ClassRow, DashboardResponse } from "../../lib/types";
@@ -24,6 +27,26 @@ export default function ProgressPage() {
 
 function Progress({ activeClass, picker }: { activeClass: ClassRow; picker: (className?: string) => React.ReactNode }) {
   const dashboard = useApi<DashboardResponse>(`/progress/dashboard?class_id=${activeClass.id}`);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  async function downloadEvidence() {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const evidence = await apiFetch(`/progress/evidence-export?class_id=${encodeURIComponent(activeClass.id)}`);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(evidence, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "edunexus-learning-evidence.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setExportError(errorMessage(error, "Could not export your learning evidence."));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   if (dashboard.error) {
     return (
@@ -63,8 +86,9 @@ function Progress({ activeClass, picker }: { activeClass: ClassRow; picker: (cla
         eyebrow="[ 03 / ESTIMATES ]"
         title="Estimated Subject Progress"
         description={`Evaluated topic estimates and activity in ${activeClass.name}.`}
-        actions={picker()}
+        actions={<>{picker()} <Button variant="outline" size="sm" loading={exporting} onClick={downloadEvidence}>Export learning evidence</Button></>}
       />
+      {exportError && <Alert tone="danger">{exportError}</Alert>}
 
       {d.engagement.staleness_flag && (
         <Alert tone="info" title="Welcome back">

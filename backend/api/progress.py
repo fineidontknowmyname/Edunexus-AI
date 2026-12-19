@@ -7,7 +7,7 @@ from backend.api import access
 from backend.api.dependencies import CurrentUser, RequireEducator, RequireStudent
 from backend.core.database import get_db
 from backend.models import schemas
-from backend.models.db import Quiz, QuizAttempt
+from backend.models.db import Quiz, QuizAttempt, TopicMastery
 from backend.services import context_service, insights_service, progress_service, recommendation_service, routing_service
 
 router = APIRouter(prefix="/progress", tags=["progress"])
@@ -46,6 +46,31 @@ def routing(
 ):
     resolved_class_id = access.student_class_id(db, current_user, class_id)
     return routing_service.get_routing_map(db, str(current_user.id), resolved_class_id)
+
+
+@router.get("/evidence-export")
+def export_learning_evidence(
+    db: DbDep, current_user: CurrentUser, _student: Annotated[None, RequireStudent], class_id: str,
+):
+    classroom = access.enrolled_class(db, class_id, current_user)
+    attempts = db.query(QuizAttempt).join(Quiz, Quiz.id == QuizAttempt.quiz_id).filter(
+        Quiz.class_id == classroom.id, QuizAttempt.student_id == current_user.id, QuizAttempt.completed.is_(True),
+    ).order_by(QuizAttempt.completed_at, QuizAttempt.id)
+    mastery = db.query(TopicMastery).filter_by(
+        class_id=classroom.id, student_id=current_user.id,
+    ).order_by(TopicMastery.topic)
+    return {
+        "class_id": str(classroom.id),
+        "mastery": [
+            {"topic": row.topic, "estimate": row.mastery_score, "attempt_count": row.attempt_count}
+            for row in mastery
+        ],
+        "completed_attempts": [
+            {"id": str(row.id), "quiz_id": str(row.quiz_id), "score": row.score,
+             "completed_at": row.completed_at, "assistance": (row.assessment_snapshot or {}).get("assistance", "unknown")}
+            for row in attempts
+        ],
+    }
 
 
 @router.get("/recommendations", response_model=schemas.ProgressRecommendationsResponse)

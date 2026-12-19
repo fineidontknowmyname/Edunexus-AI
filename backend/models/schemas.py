@@ -406,6 +406,7 @@ class TopicQuizRequest(BaseModel):
     class_id: UUID
     topic: str = Field(min_length=1, max_length=500)
     topic_id: UUID | None = None
+    recommendation_id: UUID | None = None
     num_questions: int = Field(default=5, ge=1, le=10)
 
 
@@ -572,6 +573,8 @@ class QuizCoverageReportRead(_OrmBase):
 class QuizAttemptCreate(BaseModel):
     answers: dict[str, Any]
     attempt_id: UUID | None = None
+    assistance_used: bool | None = None
+    submission_key: UUID | None = None
 
 
 class QuizAttemptRead(_OrmBase):

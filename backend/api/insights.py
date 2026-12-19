@@ -1,16 +1,63 @@
 from typing import Annotated
+from datetime import datetime, timezone
+from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.api import access
 from backend.api.dependencies import CurrentUser, RequireEducator
 from backend.core.database import get_db
+from backend.models.db import Misconception
 from backend.services import context_service, insights_service
 
 router = APIRouter(prefix="/insights", tags=["insights"])
 
 DbDep = Annotated[Session, Depends(get_db)]
+
+
+class MisconceptionReview(BaseModel):
+    rationale: str = Field(min_length=1, max_length=1000)
+
+
+@router.get("/class/{class_id}/misconception-review")
+def misconception_review_queue(
+    class_id: UUID, db: DbDep, current_user: CurrentUser, _educator: Annotated[None, RequireEducator],
+):
+    classroom = access.owned_class(db, class_id, current_user)
+    rows = db.query(Misconception).filter(
+        Misconception.class_id == classroom.id, Misconception.resolved.is_(False),
+    ).order_by(Misconception.detected_at, Misconception.id).limit(50).all()
+    return [
+        {"id": str(row.id), "topic": row.topic, "description": row.description,
+         "source_attempt_id": str(row.source_quiz_attempt_id) if row.source_quiz_attempt_id else None}
+        for row in rows
+    ]
+
+
+@router.post("/class/{class_id}/misconception-review/{item_id}")
+def resolve_after_educator_review(
+    class_id: UUID, item_id: UUID, payload: MisconceptionReview, db: DbDep,
+    current_user: CurrentUser, _educator: Annotated[None, RequireEducator],
+):
+    classroom = access.owned_class(db, class_id, current_user)
+    row = db.query(Misconception).filter_by(
+        id=item_id, class_id=classroom.id,
+    ).with_for_update().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Review item not found.")
+    rationale = payload.rationale.strip()
+    if not rationale:
+        raise HTTPException(status_code=422, detail="Explain why the misconception is resolved.")
+    if row.resolved:
+        raise HTTPException(status_code=409, detail="This misconception is already resolved.")
+    row.resolved = True
+    row.reviewed_by_id = current_user.id
+    row.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    row.review_note = rationale
+    db.commit()
+    return {"resolved": True}
 
 
 @router.get("/class/{class_id}")

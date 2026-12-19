@@ -1,6 +1,8 @@
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy.orm import Session
 
-from backend.core.tracking_constants import MASTERED_THRESHOLD
+from backend.core.tracking_constants import MASTERED_THRESHOLD, TOPIC_REVIEW_DUE_DAYS
 from backend.models.db import Misconception, TopicMastery
 
 ADEQUATE_MASTERY_THRESHOLD = MASTERED_THRESHOLD
@@ -19,8 +21,15 @@ def intervene_topics(db: Session, student_id: str, class_id: str) -> set[str]:
     return {row.topic for row in rows if row.topic and row.topic.strip() and row.topic.strip().lower() != "general"}
 
 
+def review_due_at(row: TopicMastery | None) -> datetime | None:
+    if row is None or not row.last_quiz_passed or not row.last_attempt_at or row.mastery_score < ADEQUATE_MASTERY_THRESHOLD:
+        return None
+    return row.last_attempt_at.replace(tzinfo=timezone.utc) + timedelta(days=TOPIC_REVIEW_DUE_DAYS)
+
+
 def _label(row: TopicMastery | None) -> str:
-    if row is not None and row.mastery_score >= ADEQUATE_MASTERY_THRESHOLD and row.last_quiz_passed:
+    due = review_due_at(row)
+    if due is not None and due > datetime.now(timezone.utc):
         return ADVANCE
     return REINFORCE
 

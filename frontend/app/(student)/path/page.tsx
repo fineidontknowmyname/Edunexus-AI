@@ -110,6 +110,7 @@ function LearningPath({ activeClass, picker }: { activeClass: ClassRow; picker: 
                           <Badge tone={label.tone} dot>{label.text}</Badge>
                           {entry.in_assessment_scope && <Badge tone="red">In exam scope</Badge>}
                           {needsGuidance && <Badge tone="amber">Guided session suggested</Badge>}
+                          {entry.review_due && <Badge tone="amber">Recall check due</Badge>}
                         </div>
                         <div className="mt-2 flex items-center gap-3">
                           <ProgressBar value={entry.mastery_score} label={`${entry.topic} mastery`} className="max-w-[12rem]" />
@@ -126,7 +127,7 @@ function LearningPath({ activeClass, picker }: { activeClass: ClassRow; picker: 
                           aria-controls={panelId}
                           className="inline-flex h-8 items-center gap-1.5 rounded-full border border-control-line bg-surface px-3.5 font-mono text-[11px] uppercase tracking-[0.06em] text-ink hover:border-ink transition-colors"
                         >
-                          {isOpen ? "Hide help" : "Get help"}
+                          {isOpen ? "Hide help" : entry.review_due ? "Open recall practice" : "Get help"}
                           <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", isOpen && "rotate-180")} aria-hidden />
                         </button>
                         <Link

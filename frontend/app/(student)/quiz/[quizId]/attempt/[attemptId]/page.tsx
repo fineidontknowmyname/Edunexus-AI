@@ -71,6 +71,8 @@ function QuizAttemptViewInner() {
       {attempt.evidence_status === "legacy_unverified" && (
         <Alert tone="warning">This attempt predates question snapshots. The displayed questions and explanations may reflect later edits.</Alert>
       )}
+      {attempt.assistance === "reported_used" && <Alert tone="warning">You reported using help on this attempt.</Alert>}
+      {attempt.assistance === "reported_unassisted" && <p className="mb-3 text-sm text-muted">You reported completing this practice without help.</p>}
       <QuizResults
         result={{
           attempt_id: attempt.attempt_id || attempt.id,

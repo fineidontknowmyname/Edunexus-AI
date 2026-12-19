@@ -620,7 +620,7 @@ def get_recommendation(
     # Step 1: Open misconception takes highest priority
     if routing == routing_service.INTERVENE:
         mode = "ai_session"
-        reason = "There's an open misconception on this topic. A guided session will unlock it for quizzes again."
+        reason = "Review the misconception with the tutor, then check your understanding with fresh topic practice."
         socratic_seed = topic
 
     # Step 2: Prerequisite blocking gap check
@@ -628,6 +628,10 @@ def get_recommendation(
         mode = "ai_session"
         reason = prereq_reason
         socratic_seed = topic
+
+    elif (due_at := routing_service.review_due_at(mastery)) is not None and due_at <= datetime.now(timezone.utc):
+        mode = "reinforce"
+        reason = f"{topic} is due for a delayed recall check. Try the practice without opening your notes first."
 
     elif settings.mastery_v2_enabled and v2_data is None:
         mode = "initial_assessment"
@@ -713,6 +717,8 @@ def get_recommendation(
                     RecommendationLog.topic == topic,
                     RecommendationLog.mode == mode,
                     RecommendationLog.outcome_attempt_id.is_(None),
+                    RecommendationLog.dismissed_at.is_(None),
+                    RecommendationLog.started_quiz_id.is_(None),
                     RecommendationLog.created_at >= cutoff,
                 )
                 .order_by(RecommendationLog.created_at.desc())
@@ -761,6 +767,7 @@ def link_quiz_attempt_to_recommendations(
     attempt_id: str,
     topic_scores: dict[str, float],
     updated_mastery: dict[str, Any] | None = None,
+    quiz_id: str | None = None,
 ) -> int:
     """
     Associates a newly completed quiz attempt with any recent unlinked recommendations
@@ -786,6 +793,8 @@ def link_quiz_attempt_to_recommendations(
                 RecommendationLog.class_id == class_id,
                 RecommendationLog.topic == topic,
                 RecommendationLog.outcome_attempt_id.is_(None),
+                RecommendationLog.dismissed_at.is_(None),
+                *([RecommendationLog.started_quiz_id == quiz_id] if quiz_id is not None else []),
                 RecommendationLog.created_at >= cutoff,
             )
             .order_by(RecommendationLog.created_at.desc())

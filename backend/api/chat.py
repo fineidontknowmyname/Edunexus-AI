@@ -27,7 +27,6 @@ from backend.services import (
     context_service,
     evidence_service,
     intelligence_service,
-    misconception_service,
     rag_service,
     topic_graph_service,
     verification_service,
@@ -243,10 +242,6 @@ def _finalize(db: Session, turn: _Turn, answer_text: str, verification_failed: b
     if turn.is_socratic:
         if turn.awaiting_attempt:
             session.socratic_state = None
-            if turn.query_topic and misconception_service.resolve_misconceptions_for_topic(
-                db, str(turn.student_id), turn.class_id, turn.query_topic, "completed a guided Socratic session"
-            ):
-                misconception_resolved = turn.query_topic
         else:
             session.socratic_state = json.dumps({"topic": turn.query_topic, "awaiting_attempt": True})
             chunk_ids = []

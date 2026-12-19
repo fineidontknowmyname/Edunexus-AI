@@ -1973,6 +1973,7 @@ async def score_attempt(
     answers: dict[str, str],
     source_attempt_id: str | None = None,
     questions: list[QuizQuestion] | None = None,
+    unassisted_practice: bool = False,
 ) -> dict[str, Any]:
     print(f"[QUIZ SCORE] Scoring attempt for quiz={quiz.id} student={student_id}")
 
@@ -1980,7 +1981,7 @@ async def score_attempt(
     if not approved_questions:
         raise ValueError(
             "No questions are available on this quiz right now. Topics with an unresolved "
-            "misconception are unlocked by working through them in a guided (Socratic) chat session."
+            "misconception require fresh, correctly answered questions in topic practice."
         )
 
     class_row = db.get(Class, class_id)
@@ -1993,6 +1994,8 @@ async def score_attempt(
     total_correct = 0
     per_question_results = []
     ai_candidates = []
+    checked_questions: dict[str, dict[str, str]] = {}
+    failed_topics: set[str] = set()
 
     for question in approved_questions:
         chosen = answers.get(str(question.id))
@@ -2023,8 +2026,10 @@ async def score_attempt(
         if is_correct:
             total_correct += 1
             if raw_topic and raw_topic.lower() != "general":
-                misconception_service.resolve_misconceptions_for_correct_answer(db, student_id, class_id, raw_topic)
-        elif chosen is not None and raw_topic:
+                checked_questions.setdefault(raw_topic, {})[str(question.id)] = question.question_text
+        elif raw_topic:
+            failed_topics.add(raw_topic)
+        if not is_correct and chosen is not None and raw_topic:
             if subject_id:
                 description = misconception_service.check_rules_db(
                     db, subject_id, raw_topic, question.question_text, chosen
@@ -2087,6 +2092,16 @@ async def score_attempt(
             "question_type": q_type,
             "explanation": getattr(question, "explanation", None),
         })
+
+    if unassisted_practice and quiz.generation_type == "topic_practice" and source_attempt_id:
+        eligible_topics = {
+            topic: questions for topic, questions in checked_questions.items()
+            if topic not in failed_topics and len(questions) >= 2
+        }
+        if eligible_topics:
+            misconception_service.resolve_with_fresh_practice(
+                db, student_id, class_id, eligible_topics, source_attempt_id,
+            )
 
     if not topic_total:
         overall_frac = (total_earned_points / total_max_points) if total_max_points > 0 else 0.0

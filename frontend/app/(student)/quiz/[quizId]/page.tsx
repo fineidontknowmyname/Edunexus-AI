@@ -53,8 +53,10 @@ function QuizTakeInner() {
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [assistance, setAssistance] = useState("");
   const [error, setError] = useState<{ message: string; duplicate: boolean } | null>(null);
   const inFlight = useRef(false);
+  const submissionKey = useRef<string | null>(null);
 
   const quiz = timedQuiz ?? quizQuery.data;
   const deadline = timedQuiz?.deadline_at ? Date.parse(timedQuiz.deadline_at) : null;
@@ -112,12 +114,27 @@ function QuizTakeInner() {
     setError(null);
     setConfirmOpen(false);
     try {
+      if (!timedQuiz && !submissionKey.current) {
+        submissionKey.current = crypto.randomUUID();
+        try {
+          submissionKey.current = sessionStorage.getItem(`${attemptKey}_submission`) ?? submissionKey.current;
+          sessionStorage.setItem(`${attemptKey}_submission`, submissionKey.current);
+        } catch {
+          // Keep the key in memory when session storage is unavailable.
+        }
+      }
       const res = await apiFetch<QuizAttemptResult>(`/quizzes/${params.quizId}/attempt`, {
         method: "POST",
-        body: { answers, ...(timedQuiz?.attempt_id ? { attempt_id: timedQuiz.attempt_id } : {}) },
+        body: {
+          answers,
+          ...(timedQuiz?.attempt_id ? { attempt_id: timedQuiz.attempt_id } : {}),
+          ...(!timedQuiz && submissionKey.current ? { submission_key: submissionKey.current } : {}),
+          ...(quiz.topic_practice && assistance ? { assistance_used: assistance === "used" } : {}),
+        },
       });
       try {
         sessionStorage.removeItem(attemptKey);
+        sessionStorage.removeItem(`${attemptKey}_submission`);
       } catch {
         // ignore storage errors
       }
@@ -132,6 +149,7 @@ function QuizTakeInner() {
       if (duplicate) {
         try {
           sessionStorage.removeItem(attemptKey);
+          sessionStorage.removeItem(`${attemptKey}_submission`);
         } catch {
           // ignore
         }
@@ -231,10 +249,10 @@ function QuizTakeInner() {
             <span className="font-semibold text-ink">
               {quiz.held_question_count} question{quiz.held_question_count === 1 ? " is" : "s are"} held back:
             </span>{" "}
-            Questions on topics you are still working through with the tutor are held back. Review those topics in the tutor chat to unlock them.
+            Review the topic, then complete topic practice without help. Get at least two new questions right and report that you worked without help.
             <div className="mt-1.5">
-              <Link href="/chat" className="font-mono text-[10px] uppercase tracking-wider text-red hover:underline">
-                Review topics in tutor chat ↗
+              <Link href="/path" className="font-mono text-[10px] uppercase tracking-wider text-red hover:underline">
+                Open learning path ↗
               </Link>
             </div>
           </div>
@@ -246,10 +264,10 @@ function QuizTakeInner() {
           <EmptyState
             icon={<Lock className="h-6 w-6 text-warning" />}
             title="Questions held back by tutor"
-            description="Questions on topics you are still working through with the tutor are held back. Review those topics in the tutor chat to unlock them."
+            description="Review the topic, then complete topic practice without help. Get at least two new questions right and report that you worked without help."
             action={
-              <Link href="/chat" className="font-mono text-[10px] uppercase tracking-wider text-red hover:underline">
-                Open tutor chat ↗
+              <Link href="/path" className="font-mono text-[10px] uppercase tracking-wider text-red hover:underline">
+                Open learning path ↗
               </Link>
             }
           />
@@ -289,6 +307,17 @@ function QuizTakeInner() {
             )}
 
             {confirmOpen && (
+              <>
+              {quiz.topic_practice && (
+                <label className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+                  Did you use notes, hints or another person’s help?
+                  <select className="rounded border border-line bg-surface p-1" value={assistance} onChange={(event) => setAssistance(event.target.value)}>
+                    <option value="">Prefer not to say</option>
+                    <option value="used">Yes</option>
+                    <option value="unassisted">No</option>
+                  </select>
+                </label>
+              )}
               <div className="mb-3 rounded-[2px] border border-line bg-surface2 p-3 text-xs text-ink flex items-center justify-between gap-3">
                 <span className="font-mono text-[11px] uppercase tracking-[0.04em]">
                   Ready to submit? Answered <strong className="text-accent-red">{answered}</strong> of <strong>{total}</strong> questions.
@@ -302,6 +331,7 @@ function QuizTakeInner() {
                   </Button>
                 </div>
               </div>
+              </>
             )}
 
             <div className="flex items-center gap-4">

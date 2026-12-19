@@ -93,6 +93,53 @@ interface InsightsBundle {
   flags: FlaggedMessage[];
 }
 
+function MisconceptionReviewQueue({ classId }: { classId: string }) {
+  const url = `/insights/class/${classId}/misconception-review`;
+  const queue = useApi<Array<{ id: string; topic: string; description: string; source_attempt_id: string | null }>>(url);
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function resolve(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    if (pending) return;
+    const rationale = String(new FormData(event.currentTarget).get("rationale") ?? "").trim();
+    if (!rationale) return;
+    setPending(id);
+    setError(null);
+    try {
+      await apiFetch(`${url}/${id}`, { method: "POST", body: { rationale } });
+      queue.reload();
+    } catch (err) {
+      setError(errorMessage(err, "Could not save the decision."));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <Card className="mb-6">
+      <CardHeader title="Misconception review" description="Oldest unresolved items first. Resolve an item after checking the learner's evidence." />
+      {queue.error && <ErrorState message={queue.error} onRetry={queue.reload} />}
+      {error && <Alert tone="danger">{error}</Alert>}
+      {!queue.error && !queue.data && <p role="status">Loading review queue…</p>}
+      {queue.data?.length === 0 && <p className="text-sm text-muted">No unresolved items.</p>}
+      <ul className="space-y-3">
+        {queue.data?.map((item) => (
+          <li key={item.id} className="border-t border-line py-3">
+            <p className="font-semibold">{item.topic}</p>
+            <p className="break-words text-sm text-muted">{item.description}</p>
+            {item.source_attempt_id && <p className="break-all text-xs text-muted">Source attempt {item.source_attempt_id}</p>}
+            <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={(event) => resolve(event, item.id)}>
+              <Input label="Review rationale" name="rationale" required maxLength={1000} />
+              <Button type="submit" disabled={pending !== null} loading={pending === item.id}>Mark resolved</Button>
+            </form>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 function ClassInsights({ activeClass }: { activeClass: ClassRow }) {
   const id = activeClass.id;
   const bundle = useAsync<InsightsBundle>(`insights:${id}`, async () => {
@@ -131,6 +178,7 @@ function ClassInsights({ activeClass }: { activeClass: ClassRow }) {
 
   return (
     <>
+      <MisconceptionReviewQueue classId={id} />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard
           variant="highlight"

@@ -22,6 +22,7 @@ from backend.models.db import (
     QuizAttempt,
     QuizAttemptAnswer,
     QuizQuestion,
+    RecommendationLog,
     ReviewStatus,
     TopicMastery,
     User,
@@ -332,6 +333,13 @@ async def generate_topic_quiz_endpoint(
 ):
     """Students request an on-demand diagnostic practice quiz scoped strictly to a weak or target curriculum topic."""
     class_row = access.enrolled_class(db, payload.class_id, current_user)
+    recommendation = db.get(RecommendationLog, payload.recommendation_id) if payload.recommendation_id else None
+    if payload.recommendation_id and (
+        recommendation is None or recommendation.student_id != current_user.id
+        or recommendation.class_id != class_row.id or recommendation.topic != payload.topic
+        or recommendation.dismissed_at is not None
+    ):
+        raise HTTPException(status_code=404, detail="Recommendation not found.")
 
     from backend.main import app
 
@@ -349,6 +357,17 @@ async def generate_topic_quiz_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    if recommendation is not None:
+        db.query(RecommendationLog).filter(
+            RecommendationLog.id == recommendation.id,
+            RecommendationLog.dismissed_at.is_(None),
+            RecommendationLog.started_quiz_id.is_(None),
+        ).update({
+            RecommendationLog.started_at: datetime.utcnow(),
+            RecommendationLog.started_quiz_id: quiz.id,
+        }, synchronize_session=False)
+        db.commit()
 
     return {
         "quiz_id": quiz.id,
@@ -546,6 +565,7 @@ def get_attempt_detail(
         "class_id": str(attempt.quiz.class_id) if attempt.quiz and attempt.quiz.class_id else None,
         "quiz_title": quiz_detail["title"] if quiz_detail else "Quiz",
         "evidence_status": "recorded" if snapshot else "legacy_unverified",
+        "assistance": snapshot.get("assistance", "unknown") if snapshot else "unknown",
         "quiz_version": attempt.quiz_version,
         "score": attempt.score,
         "score_ratio": round(attempt.score / 100.0, 4) if attempt.score is not None else None,
@@ -1130,6 +1150,7 @@ def get_quiz_student(
         "class_id": str(quiz.class_id) if quiz.class_id else None,
         "questions": [_question_out(q, include_answer=False) for q in available_questions],
         "held_question_count": held_question_count,
+        "topic_practice": quiz.generation_type == "topic_practice",
     }
 
 
@@ -1156,7 +1177,10 @@ def start_controlled_attempt(
         if attempt.deadline_at <= now:
             raise HTTPException(status_code=410, detail="The timed assessment has expired.")
     else:
-        questions = quiz_service.available_questions_for_student(db, quiz, str(current_user.id), str(quiz.class_id))
+        questions = sorted(
+            (question for question in quiz.questions if question.status == ReviewStatus.approved),
+            key=lambda question: (question.question_order, str(question.id)),
+        )
         if not questions:
             raise HTTPException(status_code=409, detail="No questions are available for this timed assessment.")
         attempt = QuizAttempt(
@@ -1244,6 +1268,12 @@ async def submit_attempt(
         )
 
     db.query(User.id).filter(User.id == current_user.id).with_for_update().one()
+    if payload.submission_key is not None and payload.attempt_id is None:
+        prior_submission = db.query(QuizAttempt).filter_by(
+            quiz_id=quiz.id, student_id=current_user.id, submission_key=payload.submission_key,
+        ).first()
+        if prior_submission is not None:
+            return {"attempt_id": str(prior_submission.id)}
     db.refresh(quiz, with_for_update=True)
     if quiz.status != ReviewStatus.approved:
         raise HTTPException(status_code=403, detail="This quiz is no longer available.")
@@ -1273,9 +1303,12 @@ async def submit_attempt(
 
     answers = {str(k): v for k, v in payload.answers.items()}
     answers_json = json.dumps(answers, sort_keys=True)
+    if quiz.generation_type == "topic_practice" and attempt is None and payload.assistance_used is not None:
+        snapshot["assistance"] = "reported_used" if payload.assistance_used else "reported_unassisted"
     if attempt is None:
         attempt = _claim_submission(db, quiz, current_user, answers_json)
         attempt.assessment_snapshot = snapshot
+        attempt.submission_key = payload.submission_key
     else:
         attempt.answers = answers_json
     if x_client_timezone:
@@ -1285,6 +1318,7 @@ async def submit_attempt(
         result = await quiz_service.score_attempt(
             db, quiz, str(current_user.id), str(quiz.class_id), answers,
             source_attempt_id=str(attempt.id), questions=questions,
+            unassisted_practice=snapshot["assistance"] == "reported_unassisted",
         )
 
         ai_candidates = result.get("ai_candidates")
@@ -1340,6 +1374,7 @@ async def submit_attempt(
                 attempt_id=str(attempt.id),
                 topic_scores=result["topic_scores"],
                 updated_mastery=updated_mastery,
+                quiz_id=str(quiz.id),
             )
         except Exception as exc:
             print(f"[QUIZ WARNING] Failed to link attempt to recommendations: {exc}")

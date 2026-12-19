@@ -13,7 +13,7 @@ from backend.core.tracking_constants import (
     WEAK_THRESHOLD,
 )
 from backend.models.db import Class, Engagement, InteractionPattern, MasteryTrend, Quiz, QuizAttempt, TopicMastery, User
-from backend.services import context_service, evidence_service
+from backend.services import context_service, evidence_service, routing_service
 from backend.services.mastery_v2 import normalize_topic_key
 
 STALE_AFTER_DAYS = TOPIC_REVIEW_DUE_DAYS
@@ -315,12 +315,20 @@ def get_learning_path(db: Session, student_id: str, class_id: str) -> dict[str, 
     days_remaining = upcoming["days_remaining"] if upcoming else None
 
     entries = []
+    mastery_rows = {row.topic: row for row in db.query(TopicMastery).filter_by(
+        student_id=student_id, class_id=class_id,
+    )}
+    now = datetime.now(timezone.utc)
     for index, topic in enumerate(syllabus_topics):
         entry = mastery.get(topic)
         attempted = bool(entry and entry["attempts"] > 0)
         score = entry["score"] if entry else 0.0
         in_scope = topic in topics_in_scope
         priority = _assign_priority(attempted, score, in_scope, days_remaining)
+        due_at = routing_service.review_due_at(mastery_rows.get(topic))
+        review_due = due_at is not None and due_at <= now
+        if review_due:
+            priority = min(priority, 2)
 
         entries.append({
             "topic": topic,
@@ -330,6 +338,7 @@ def get_learning_path(db: Session, student_id: str, class_id: str) -> dict[str, 
             "trend": entry["trend"] if entry else "not_started",
             "in_assessment_scope": in_scope,
             "syllabus_index": index,
+            "review_due": review_due,
         })
 
     entries.sort(key=lambda e: (e["priority"], 0 if e["in_assessment_scope"] else 1, e["syllabus_index"]))

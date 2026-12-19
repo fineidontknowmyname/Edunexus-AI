@@ -1,11 +1,12 @@
 import json
 import re
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
 from backend.llm.prompts import MISCONCEPTION_PROMPT
-from backend.models.db import Class, Misconception, MisconceptionRule
+from backend.models.db import Class, Misconception, MisconceptionRule, Quiz, QuizAttempt, QuizAttemptAnswer
 
 MISCONCEPTION_MAP: dict[str, list[dict[str, Any]]] = {
     "SJF": [
@@ -293,3 +294,39 @@ def resolve_misconceptions_for_topic(db: Session, student_id: str, class_id: str
 
 def resolve_misconceptions_for_correct_answer(db: Session, student_id: str, class_id: str, topic: str) -> int:
     return resolve_misconceptions_for_topic(db, student_id, class_id, topic, "correct answer given")
+
+
+def resolve_with_fresh_practice(
+    db: Session, student_id: str, class_id: str, correct_by_topic: dict[str, dict[str, str]], attempt_id: str,
+) -> None:
+    open_items = db.query(Misconception).filter(
+        Misconception.student_id == student_id, Misconception.class_id == class_id,
+        Misconception.topic.in_(correct_by_topic), Misconception.resolved.is_(False),
+    )
+    if open_items.first() is None:
+        return
+    seen_ids: set[str] = set()
+    seen_prompts: set[str] = set()
+    prior = db.query(QuizAttempt.id, QuizAttempt.assessment_snapshot).join(
+        Quiz, Quiz.id == QuizAttempt.quiz_id
+    ).filter(
+        Quiz.class_id == class_id, QuizAttempt.student_id == student_id,
+        QuizAttempt.id != attempt_id,
+    )
+    for _, snapshot in prior:
+        for question in (snapshot or {}).get("questions", []):
+            seen_ids.add(question["id"])
+            seen_prompts.add(" ".join(question["question_text"].casefold().split()))
+    for (question_id,) in db.query(QuizAttemptAnswer.question_id).filter(
+        QuizAttemptAnswer.attempt_id.in_(prior.with_entities(QuizAttempt.id).statement),
+    ).distinct():
+        seen_ids.add(str(question_id))
+    for topic, questions in correct_by_topic.items():
+        fresh = {
+            " ".join(prompt.casefold().split()) for question_id, prompt in questions.items()
+            if question_id not in seen_ids and prompt.strip()
+        } - seen_prompts
+        if len(fresh) >= 2:
+            open_items.filter(Misconception.topic == topic).update(
+                {"resolved": True, "resolution_quiz_attempt_id": UUID(attempt_id)}, synchronize_session=False,
+            )

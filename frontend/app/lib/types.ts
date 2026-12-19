@@ -257,6 +257,7 @@ export interface AvailableQuiz {
 }
 
 export interface QuizDetail {
+  topic_practice?: boolean;
   id: string;
   title: string;
   class_id?: string | null;
@@ -280,6 +281,7 @@ export interface QuizAttemptSummary {
 }
 
 export interface QuizAttemptDetail {
+  assistance?: "unknown" | "reported_used" | "reported_unassisted";
   evidence_status?: "recorded" | "legacy_unverified";
   id: string;
   attempt_id: string;
@@ -398,6 +400,7 @@ export interface CoverageReport {
 export type MasteryTrend = "improving" | "stable" | "declining" | "not_started";
 
 export interface LearningPathEntry {
+  review_due?: boolean;
   topic: string;
   priority: number;
   mastery_score: number;

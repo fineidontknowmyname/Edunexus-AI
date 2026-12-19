@@ -13,8 +13,8 @@ from backend.core.database import get_db
 from backend.core.security import create_access_token, hash_password, verify_password
 from backend.main import app
 from backend.models.db import (
-    Base, Category, Class, Document, LearningObjective, PrerequisiteMap,
-    RefreshToken, Subject, SyllabusSubtopic, User, UserRole,
+    Base, Category, Class, Document, LearningObjective, Misconception, PrerequisiteMap,
+    Quiz, QuizAttempt, RefreshToken, Subject, SyllabusSubtopic, User, UserRole,
 )
 
 
@@ -52,6 +52,7 @@ def security_engine():
     tables = (
         User, RefreshToken, Category, Subject, Class, Document,
         PrerequisiteMap, SyllabusSubtopic, LearningObjective,
+        Quiz, QuizAttempt, Misconception,
     )
     schema_created = False
     try:
@@ -168,3 +169,36 @@ def test_curriculum_edits_and_uploads_follow_class_and_subject_ownership(securit
             files={field: ("test.pdf", b"unread document", "application/pdf")},
         )
         assert response.status_code == 400
+
+
+def test_educator_review_requires_class_ownership_and_keeps_rationale(security_client, security_engine):
+    with Session(security_engine, expire_on_commit=False) as db:
+        owner, outsider, learner = [
+            User(email=f"{uuid4().hex}@example.com", full_name="Test user",
+                 hashed_password="unused", role=role)
+            for role in (UserRole.educator, UserRole.educator, UserRole.student)
+        ]
+        db.add_all([owner, outsider, learner])
+        db.flush()
+        classroom = Class(name="Review class", join_code=uuid4().hex[:10], educator_id=owner.id)
+        db.add(classroom)
+        db.flush()
+        item = Misconception(student_id=learner.id, class_id=classroom.id, topic="Indexes",
+                             description="Confuses indexing with sorting")
+        db.add(item)
+        db.commit()
+
+    owner_headers = {"Authorization": f"Bearer {create_access_token(owner.id, owner.role.value)}"}
+    outsider_headers = {"Authorization": f"Bearer {create_access_token(outsider.id, outsider.role.value)}"}
+    url = f"/api/v1/insights/class/{classroom.id}/misconception-review"
+    assert security_client.get(url, headers=outsider_headers).status_code == 404
+    assert security_client.get(url, headers=owner_headers).json()[0]["id"] == str(item.id)
+    rationale = {"rationale": "The learner demonstrated the difference in class."}
+    assert security_client.post(f"{url}/{item.id}", json=rationale, headers=outsider_headers).status_code == 404
+    assert security_client.post(f"{url}/{item.id}", json=rationale, headers=owner_headers).status_code == 200
+    assert security_client.get(url, headers=owner_headers).json() == []
+    with Session(security_engine) as db:
+        reviewed = db.get(Misconception, item.id)
+        assert reviewed.reviewed_by_id == owner.id
+        assert reviewed.review_note == rationale["rationale"]
+        assert reviewed.reviewed_at is not None

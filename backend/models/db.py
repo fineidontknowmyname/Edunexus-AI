@@ -333,6 +333,10 @@ class Misconception(Base):
     class_id = Column(UUID(as_uuid=True), ForeignKey("classes.id"), nullable=False)
     subject_id = Column(UUID(as_uuid=True), ForeignKey("subjects.id"), nullable=True, index=True)
     source_quiz_attempt_id = Column(UUID(as_uuid=True), ForeignKey("quiz_attempts.id", ondelete="SET NULL"), nullable=True)
+    resolution_quiz_attempt_id = Column(UUID(as_uuid=True), ForeignKey("quiz_attempts.id", ondelete="SET NULL"), nullable=True)
+    reviewed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    review_note = Column(Text, nullable=True)
 
 
 class Reflection(Base):
@@ -598,6 +602,9 @@ class QuestionReport(Base):
 
 class QuizAttempt(Base):
     __tablename__ = "quiz_attempts"
+    __table_args__ = (
+        UniqueConstraint("student_id", "quiz_id", "submission_key", name="uq_quiz_attempt_submission_key"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     quiz_version = Column(Integer, default=1, nullable=False)
@@ -611,6 +618,7 @@ class QuizAttempt(Base):
     completed_at = Column(DateTime, nullable=True)
     deadline_at = Column(DateTime, nullable=True)
     assessment_snapshot = Column(JSON, nullable=True)
+    submission_key = Column(UUID(as_uuid=True), nullable=True)
 
     student_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id"), nullable=False)
@@ -823,6 +831,9 @@ class RecommendationLog(Base):
     outcome_score_before = Column(Float, nullable=True)
     outcome_score_after = Column(Float, nullable=True)
     outcome_delta = Column(Float, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    dismissed_at = Column(DateTime, nullable=True)
+    started_quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id", ondelete="SET NULL"), nullable=True)
 
     student_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
     class_id = Column(UUID(as_uuid=True), ForeignKey("classes.id", ondelete="CASCADE"), nullable=False, index=True)

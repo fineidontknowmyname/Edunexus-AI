@@ -1,3 +1,14 @@
+## Adaptive learning evidence
+
+- Topic practice can resolve a misconception when the learner reports working without help and answers at least two distinct prompts absent from their recorded class history, with no misses on the topic in that attempt. The scored attempt is linked to the resolution. Self-reported assistance is recorded separately and cannot establish independent transfer.
+- The class learning path schedules a recall check from the last successful assessed attempt using the existing review interval. The legacy score and latest quiz outcome drive production routing. Mastery v2 remains opt-in evidence for comparison while its thresholds are evaluated.
+- Recommendation records track availability, successful practice starts, dismissal and observed results from the linked quiz. An observed score change alone cannot establish that a recommendation caused learning.
+- Educators can review their class's unresolved misconceptions in Insights and record a rationale when clearing one. Earlier untracked decisions remain without attribution.
+- Students can export their completed assessment scores, topic mastery estimates and recorded assistance for each enrolled class from Progress. The export keeps class materials, assessment answer keys and other learners' data private.
+- Apply Alembic revisions through `phase26_adaptive_journey` before running the changed API. The migrations preserve existing records and leave missing evidence fields empty.
+
+For an erasure request, the institution should first verify the requester and identify the records it controls. The operational checklist must cover account and session data, learning evidence, chat history, uploaded originals and their derived chunks, response caches, backups and any material sent to a model provider. Agree on handling of institutional assessment records and any backup expiry or provider retention before confirming erasure. The Progress export covers assessment evidence. Full account export and permanent erasure still need a verified workflow.
+
 ## Account and curriculum access
 
 Public signup creates student accounts. An authorized database operator can grant educator or admin access to an approved, verified active student using `python -m backend.scripts.provision_role USER_UUID educator` from the repository root. Record the approval and check the configured database before running it. Use `admin` for an approved administrator. The operator workflow revokes existing refresh sessions and requires the user to sign in again.
