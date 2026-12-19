@@ -33,6 +33,7 @@ import { Alert, EmptyState, ErrorState, PageSkeleton, SkeletonCard, SkeletonText
 import { PageContainer, PageHeader } from "../../components/ui/PageHeader";
 import { ProgressBar, StatCard, masteryTone } from "../../components/ui/Stat";
 import { ClassPicker } from "../../components/layout/ClassPicker";
+import { ClassJoinCode } from "../../components/educator/ClassJoinCode";
 import { cn } from "../../lib/cn";
 
 export default function InsightsPage() {
@@ -72,6 +73,11 @@ function InsightsInner() {
         description={activeClass ? `How ${activeClass.name} is doing, where they're stuck, and who needs help.` : "Mastery, misconceptions and at-risk students."}
         actions={<ClassPicker classes={classes.data} value={classId} onChange={setClassId} />}
       />
+      {activeClass?.join_code && (
+        <Card>
+          <ClassJoinCode key={`${activeClass.id}:${activeClass.join_code}`} code={activeClass.join_code} classTitle={activeClass.name} />
+        </Card>
+      )}
       {!activeClass ? (
         <EmptyState
           icon={<BarChart3 className="h-5 w-5" />}

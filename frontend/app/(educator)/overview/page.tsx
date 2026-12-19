@@ -20,6 +20,7 @@ import { EmptyState, ErrorState, PageSkeleton, Skeleton } from "../../components
 import { PageContainer } from "../../components/ui/PageHeader";
 import { KpiStrip, KpiCell, FocusRow } from "../../components/ui/Stat";
 import { Avatar } from "../../components/layout/UserMenu";
+import { ClassJoinCode } from "../../components/educator/ClassJoinCode";
 import { DocumentStatusBadge } from "../../components/educator/DocumentStatusBadge";
 import { EducatorResourceCurationCard } from "../../components/resources/EducatorResourceCurationCard";
 import { EducatorModerationQueue } from "../../components/resources/EducatorModerationQueue";
@@ -205,35 +206,41 @@ export default function OverviewPage() {
                 const initials = cls.name.slice(0, 2).toUpperCase();
 
                 return (
-                  <FocusRow
-                    key={cls.id}
-                    icon={initials}
-                    title={cls.name}
-                    description={[
-                      cls.subject,
-                      cls.semester ? `Semester ${cls.semester}` : null,
-                      s ? `${plural(s.documents.length, "doc")}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                    actions={
-                      <div className="flex items-center gap-4">
-                        <div className="hidden sm:block text-right">
-                          <span className="font-mono text-[9px] uppercase tracking-wider text-muted block">
-                            {s?.insights?.assessed_student_count !== undefined
-                              ? `Avg (${s.insights.assessed_student_count}/${s.insights.enrolled_student_count ?? "?"} assessed)`
-                              : "Average"}
-                          </span>
-                          <span className="font-serif text-xl text-ink">
-                            {avg === null ? "—" : percent(avg)}
-                          </span>
+                  <div key={cls.id}>
+                    <FocusRow
+                      icon={initials}
+                      title={cls.name}
+                      description={[
+                        cls.subject,
+                        cls.semester ? `Semester ${cls.semester}` : null,
+                        s ? `${plural(s.documents.length, "doc")}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      actions={
+                        <div className="flex items-center gap-4">
+                          <div className="hidden sm:block text-right">
+                            <span className="font-mono text-[9px] uppercase tracking-wider text-muted block">
+                              {s?.insights?.assessed_student_count !== undefined
+                                ? `Avg (${s.insights.assessed_student_count}/${s.insights.enrolled_student_count ?? "?"} assessed)`
+                                : "Average"}
+                            </span>
+                            <span className="font-serif text-xl text-ink">
+                              {avg === null ? "—" : percent(avg)}
+                            </span>
+                          </div>
+                          <ButtonLink href={`/insights?class_id=${cls.id}`} variant="outline" size="sm">
+                            Insights →
+                          </ButtonLink>
                         </div>
-                        <ButtonLink href={`/insights?class_id=${cls.id}`} variant="outline" size="sm">
-                          Insights →
-                        </ButtonLink>
+                      }
+                    />
+                    {cls.join_code && (
+                      <div className="pb-4">
+                        <ClassJoinCode key={cls.join_code} code={cls.join_code} classTitle={cls.name} />
                       </div>
-                    }
-                  />
+                    )}
+                  </div>
                 );
               })}
             </div>
