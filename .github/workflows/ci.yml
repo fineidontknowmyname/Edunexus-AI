@@ -52,6 +52,8 @@ jobs:
           alembic -c backend/alembic.ini upgrade head
       - name: Security regressions
         run: python -m pytest -q backend/tests/test_phase1_security.py backend/tests/test_phase2_evidence.py backend/tests/test_adaptive_review.py backend/tests/test_operational_readiness.py backend/tests/test_chat_prompt_replay.py backend/tests/test_safety_guard.py
+      - name: Pilot scoring regressions
+        run: python -m pytest -q backend/tests/test_pilot_scoring.py
 
   frontend:
     runs-on: ubuntu-latest
