@@ -7,6 +7,8 @@ from backend.services import source_archive
 
 
 def test_readiness_distinguishes_liveness_and_worker_failure(monkeypatch):
+    schema_available = True
+
     class Connection:
         def __enter__(self):
             return self
@@ -14,8 +16,9 @@ def test_readiness_distinguishes_liveness_and_worker_failure(monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def execute(self, _):
-            return None
+        def execute(self, statement):
+            if not schema_available and "ingestion_jobs" in str(statement):
+                raise RuntimeError("missing ingestion table")
 
     monkeypatch.setattr(main, "engine", SimpleNamespace(connect=Connection))
     monkeypatch.setattr(main.app.state, "embedding_model", object(), raising=False)
@@ -31,6 +34,10 @@ def test_readiness_distinguishes_liveness_and_worker_failure(monkeypatch):
     assert len(failed.headers["x-request-id"]) == 32
     monkeypatch.setattr(main.ingestion_runner, "worker_running", lambda: True)
     assert client.get("/api/ready").status_code == 200
+    schema_available = False
+    failed = client.get("/api/ready")
+    assert failed.status_code == 503
+    assert failed.json()["schema"] == "unavailable"
 
 
 def test_scan_archive_worker_preserves_order_and_enforces_total_bytes(tmp_path):

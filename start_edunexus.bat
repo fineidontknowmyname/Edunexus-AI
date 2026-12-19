@@ -14,8 +14,15 @@ netstat -ano | findstr ":%BACKEND_PORT% " | findstr "LISTENING" >nul
 if %errorlevel%==0 (
     echo   Already running - skipping.
 ) else (
+    echo   Applying migrations to the configured database...
+    "%~dp0backend\.venv\Scripts\python.exe" -m alembic -c "%~dp0backend\alembic.ini" upgrade head
+    if errorlevel 1 (
+        echo   Database migration failed. See the Alembic error above.
+        pause
+        exit /b 1
+    )
     echo   Starting in a new window...
-    start "EduNexus Backend" cmd /k "cd /d %~dp0 && call backend\.venv\Scripts\activate.bat && alembic -c backend\alembic.ini upgrade head && uvicorn backend.main:app --port %BACKEND_PORT% --reload --reload-include .env"
+    start "EduNexus Backend" /d "%~dp0." cmd /k "backend\.venv\Scripts\python.exe -m uvicorn backend.main:app --port %BACKEND_PORT% --reload --reload-include .env"
 )
 
 echo.

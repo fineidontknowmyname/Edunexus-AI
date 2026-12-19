@@ -127,6 +127,7 @@ def ping():
 def health_check():
     db_status = "unavailable"
     vector_status = "unchecked"
+    schema_status = "unchecked"
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
@@ -134,8 +135,12 @@ def health_check():
             vector_status = "unavailable"
             conn.execute(text("SELECT '[1,2,3]'::vector <=> '[1,2,4]'::vector"))
             vector_status = "ok"
+            schema_status = "unavailable"
+            conn.execute(text("SELECT timezone FROM users LIMIT 0"))
+            conn.execute(text("SELECT available_at FROM ingestion_jobs LIMIT 0"))
+            schema_status = "ok"
     except Exception:  # noqa: BLE001
-        logger.warning("Readiness dependency check failed (database=%s, vector=%s)", db_status, vector_status)
+        logger.warning("Readiness dependency check failed (database=%s, vector=%s, schema=%s)", db_status, vector_status, schema_status)
 
     if settings.is_production or settings.llm_provider.lower() == "groq":
         llm_status = "configured" if settings.groq_api_key else "missing_api_key"
@@ -147,7 +152,7 @@ def health_check():
     if settings.run_ingestion_in_process:
         worker = "running" if ingestion_runner.worker_running() else "unavailable"
     all_ok = (
-        db_status == "connected" and vector_status == "ok" and llm_status == "configured"
+        db_status == "connected" and vector_status == "ok" and schema_status == "ok" and llm_status == "configured"
         and model_loaded and worker != "unavailable"
     )
 
@@ -156,6 +161,7 @@ def health_check():
         "environment": settings.environment,
         "db": db_status,
         "pgvector": vector_status,
+        "schema": schema_status,
         "llm": llm_status,
         "model": "loaded" if model_loaded else "loading",
         "ingestion_worker": worker,
