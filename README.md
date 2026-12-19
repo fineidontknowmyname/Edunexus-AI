@@ -1,3 +1,17 @@
+## Local development and release checks
+
+Use the root `requirements.txt` or `backend/requirements.txt` for Python dependencies. The root file points to the backend source of truth. Install `backend/requirements-test.txt` for the tests. Use npm and `frontend/package-lock.json` for the frontend. The interface uses system font stacks so building the site does not require a font download.
+
+- Point `DATABASE_URL` at a development PostgreSQL database with pgvector installed. Run `alembic -c backend/alembic.ini upgrade head` from the repository root before starting `uvicorn backend.main:app`.
+- Run `npm ci`, `npm run lint` and `npm run build` from `frontend`.
+- Check `/api/ping` for liveness and `/api/ready` for database, vector, local embedding model and configured in-process worker readiness. The provider field confirms configuration. It does not test provider latency or quota. A failed readiness probe returns 503. Use the response's `X-Request-ID` to correlate server errors.
+- Syllabus scans return a job ID immediately after the archive and queue entry are saved. The original remains downloadable after failure. Retry an unindexed failed upload from its job using the saved original. A worker renews its claim during processing and publishes the document and job result in one transaction after checking the claim.
+- `MAX_UPLOAD_MB` bounds each upload and the total bytes of a syllabus batch. `MAX_DOCUMENT_PAGES`, `MAX_IMAGE_PIXELS` and `MAX_EXTRACTED_CHARS` bound document work. Expensive OCR runs in the ingestion runner. Track large or slow inputs during rehearsal because these limits do not impose a hard execution deadline on third-party parsers.
+
+Before deployment, back up the current schema and data. Restore into an isolated PostgreSQL instance with pgvector, verify document downloads and historical quiz results, and rehearse the migration and rollback there. Pause workers before switching schema revisions. The backoff column is additive at `phase27_ingestion_backoff`. A schema rollback removes that scheduling metadata, so stop the new workers before rolling it back.
+
+Before a pilot, record the intended simultaneous learner count and acceptable latency and error rates. Exercise authenticated chat, quiz submission and uploads together in staging. Record response latency, failure rate, queue age, database connections and model usage. Phase 3 browser/accessibility and privacy checks also remain release prerequisites.
+
 ## Adaptive learning evidence
 
 - Topic practice can resolve a misconception when the learner reports working without help and answers at least two distinct prompts absent from their recorded class history, with no misses on the topic in that attempt. The scored attempt is linked to the resolution. Self-reported assistance is recorded separately and cannot establish independent transfer.
@@ -66,7 +80,7 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+EduNexus uses system font stacks, so production builds do not download fonts.
 
 ## Learn More
 

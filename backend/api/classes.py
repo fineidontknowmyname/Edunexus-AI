@@ -74,10 +74,7 @@ def create_class(
     db.add(ClassContext(class_id=class_row.id))
     db.commit()
     db.refresh(class_row)
-    print(
-        f"[CLASSES SUCCESS] Class created: id={class_row.id} name='{class_row.name}' "
-        f"join_code={class_row.join_code}"
-    )
+    print(f"[CLASSES SUCCESS] Class created: id={class_row.id}")
     return class_row
 
 

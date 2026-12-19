@@ -1,7 +1,6 @@
 import hashlib
 import logging
 import os
-import tempfile
 from typing import Annotated
 from urllib.parse import quote
 
@@ -18,13 +17,14 @@ from backend.models.db import (
     Document,
     DocumentFile,
     DocumentStatus,
+    IngestionJob,
+    IngestionJobStatus,
     LearningObjective,
     SyllabusSubtopic,
 )
 from backend.pipeline.parser import (
     IMAGE_EXTENSIONS,
     SUPPORTED_EXTENSIONS,
-    extract_multi_image_structure,
     validate_document_content,
 )
 from backend.services import curriculum_extraction_service, ingestion_jobs, ingestion_runner, source_archive
@@ -138,7 +138,7 @@ def upload_document(
 
 
 @router.post("/syllabus-upload", status_code=202, dependencies=[UploadRateLimit])
-async def upload_syllabus_documents(
+def upload_syllabus_documents(
     db: DbDep,
     current_user: CurrentUser,
     _educator: Annotated[None, RequireEducator],
@@ -158,96 +158,53 @@ async def upload_syllabus_documents(
     max_bytes = get_settings().max_upload_mb * 1024 * 1024
     resolved_subject_id = access.class_upload_subject_id(class_row, subject_id)
 
-    # If multiple images were uploaded, process them as a multi-page syllabus
+    if len(files) > get_settings().max_document_pages:
+        raise HTTPException(status_code=413, detail="Too many files in one upload.")
+    bytes_remaining = max_bytes
     is_all_images = all(os.path.splitext(f.filename or "")[1].lower() in IMAGE_EXTENSIONS for f in files)
 
     if len(files) > 1 and is_all_images:
-        image_tuples: list[tuple[str, str]] = []
         originals: list[tuple[str, str, bytes]] = []
-        bytes_remaining = max_bytes
-        temp_paths: list[str] = []
+        for file in files:
+            name = os.path.basename(file.filename or "scan.jpg")
+            content = _read_capped(file, bytes_remaining)
+            bytes_remaining -= len(content)
+            try:
+                _, mime_type, _, _ = validate_document_content(content, name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            originals.append((name, mime_type, content))
 
-        try:
-            for idx, f in enumerate(files):
-                clean_name = os.path.basename(f.filename or f"scan_page_{idx + 1}.jpg")
-                content = _read_capped(f, bytes_remaining)
-                bytes_remaining -= len(content)
-                try:
-                    ext, mime_type, _, _ = validate_document_content(content, clean_name)
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-                originals.append((clean_name, mime_type, content))
-
-                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
-                tmp.write(content)
-                tmp.flush()
-                tmp.close()
-                temp_paths.append(tmp.name)
-                image_tuples.append((tmp.name, clean_name))
-
-            doc_structure = extract_multi_image_structure(image_tuples)
-            archive = source_archive.pack_scan(originals)
-
-            doc = Document(
-                title=title,
-                filename=f"scanned_syllabus_{len(files)}_pages.zip",
-                file_path=None,
-                subject=class_row.subject or None,
-                subject_id=resolved_subject_id,
-                unit=1,
-                chapter=1,
-                class_id=class_row.id,
-                status=DocumentStatus.processing,
-                uploaded_by_id=current_user.id,
-                file_hash_sha256=hashlib.sha256(archive).hexdigest(),
-                mime_type="application/zip",
-                file_size_bytes=len(archive),
-            )
-            db.add(doc)
-            db.flush()
-
-            db.add(DocumentFile(document_id=doc.id, data=archive, size_bytes=len(archive)))
-
-            # Extract and persist curriculum hierarchy candidates
-            candidates = curriculum_extraction_service.extract_curriculum_hierarchy(
-                doc_structure, subject_name=class_row.subject
-            )
-            curriculum_stats = {}
-            if candidates and resolved_subject_id:
-                curriculum_stats = curriculum_extraction_service.persist_curriculum_candidates(
-                    db, doc, candidates, commit=False
-                )
-            doc.status = DocumentStatus.review_required if any(curriculum_stats.values()) else DocumentStatus.ready
-
-            doc.processing_metadata = {
-                "multi_page_scan": True,
-                "pages_uploaded": len(files),
-                "original_pages_archived": len(files),
-                "curriculum_extracted": curriculum_stats,
-            }
-            db.commit()
-
-            return {
-                "document_id": str(doc.id),
-                "status": doc.status.value,
-                "pages_processed": len(files),
-                "curriculum_candidates": curriculum_stats,
-            }
-
-        finally:
-            for p in temp_paths:
-                if os.path.exists(p):
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
+        archive = source_archive.pack_scan(originals)
+        doc = Document(
+            title=title, filename=f"scanned_syllabus_{len(files)}_pages.zip",
+            subject=class_row.subject, subject_id=resolved_subject_id,
+            unit=1, chapter=1, class_id=class_row.id,
+            status=DocumentStatus.pending, uploaded_by_id=current_user.id,
+            file_hash_sha256=hashlib.sha256(archive).hexdigest(),
+            mime_type="application/zip", file_size_bytes=len(archive),
+            processing_metadata={"multi_page_scan": True, "pages_uploaded": len(files),
+                                 "original_pages_archived": len(files)},
+        )
+        db.add(doc)
+        db.flush()
+        db.add(DocumentFile(document_id=doc.id, data=archive, size_bytes=len(archive)))
+        job = ingestion_jobs.enqueue(db, doc.id)
+        db.commit()
+        ingestion_runner.notify_new_job()
+        return {"document_id": str(doc.id), "job_id": str(job.id), "status": "processing",
+                "pages_uploaded": len(files)}
     else:
         # Standard upload loop for individual documents
         uploaded_docs = []
         for f in files:
             clean_name = os.path.basename(f.filename or "upload")
-            content = _read_capped(f, max_bytes)
-            ext, mime_type, file_size, sha256_hash = validate_document_content(content, clean_name)
+            content = _read_capped(f, bytes_remaining)
+            bytes_remaining -= len(content)
+            try:
+                _, mime_type, file_size, sha256_hash = validate_document_content(content, clean_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
             doc = Document(
                 title=f"{title} - {clean_name}",
@@ -285,6 +242,31 @@ def get_job_status(
     return ingestion_jobs.status_payload(db, str(job.id))
 
 
+@router.post("/status/{job_id}/retry", status_code=202, dependencies=[UploadRateLimit])
+def retry_ingestion(
+    job_id: str, db: DbDep, current_user: CurrentUser, _educator: Annotated[None, RequireEducator],
+):
+    job = access.owned_job(db, job_id, current_user)
+    doc = access.owned_document(db, job.document_id, current_user)
+    db.refresh(doc, with_for_update=True)
+    if doc.deleted:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if job.status != IngestionJobStatus.failed or doc.is_indexed:
+        raise HTTPException(status_code=409, detail="Only failed, unindexed uploads can be retried.")
+    active = db.query(IngestionJob).filter(
+        IngestionJob.document_id == doc.id,
+        IngestionJob.status.in_([IngestionJobStatus.queued, IngestionJobStatus.processing]),
+    ).first()
+    if active is None:
+        active = ingestion_jobs.enqueue(db, doc.id)
+        doc.status = DocumentStatus.pending
+        doc.error_message = None
+    new_id = str(active.id)
+    db.commit()
+    ingestion_runner.notify_new_job()
+    return {"job_id": new_id, "status": "processing"}
+
+
 @router.get("/")
 def list_documents(
     class_id: str,
@@ -314,7 +296,7 @@ def list_documents(
             "file_hash_sha256": None if _legacy_partial_scan(doc) else doc.file_hash_sha256,
             "mime_type": doc.mime_type,
             "file_size_bytes": None if _legacy_partial_scan(doc) else doc.file_size_bytes,
-            "error_message": doc.error_message,
+            "error_message": "The upload could not be processed." if doc.status == DocumentStatus.failed else None,
             "processing_metadata": {**(doc.processing_metadata or {}), "legacy_partial_scan": _legacy_partial_scan(doc)},
             "created_at": doc.created_at.isoformat(),
         }

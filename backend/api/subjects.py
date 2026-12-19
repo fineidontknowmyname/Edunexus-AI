@@ -131,7 +131,7 @@ async def draft_topic_graph(
     try:
         topics = await topic_graph_service.draft_from_syllabus(combined_text)
     except ValueError as exc:
-        raise HTTPException(status_code=502, detail=f"Topic drafting failed: {exc}")
+        raise HTTPException(status_code=502, detail="Could not draft topics right now.") from exc
 
     return {
         "subject_id": subject_id,
@@ -261,7 +261,7 @@ async def draft_misconception_rules(
     try:
         rules = await misconception_service.draft_rules_from_topics(db, subject_id)
     except ValueError as exc:
-        raise HTTPException(status_code=502, detail=f"Draft failed: {exc}")
+        raise HTTPException(status_code=502, detail="Could not draft the curriculum right now.") from exc
     return {"subject_id": subject_id, "rules": rules}
 
 

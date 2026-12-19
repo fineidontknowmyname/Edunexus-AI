@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_DB: edunexus_phase1_test
           POSTGRES_USER: phase1_test
@@ -45,8 +45,13 @@ jobs:
         run: python -m compileall -q backend -x "backend/(venv|alembic/versions/__pycache__)"
       - name: Import check
         run: python -c "from backend.main import app; print(len(app.routes), 'routes')"
+      - name: Rehearse fresh schema and previous revision
+        run: |
+          alembic -c backend/alembic.ini upgrade head
+          alembic -c backend/alembic.ini downgrade -1
+          alembic -c backend/alembic.ini upgrade head
       - name: Security regressions
-        run: python -m pytest -q backend/tests/test_phase1_security.py backend/tests/test_phase2_evidence.py backend/tests/test_adaptive_review.py backend/tests/test_chat_prompt_replay.py backend/tests/test_safety_guard.py
+        run: python -m pytest -q backend/tests/test_phase1_security.py backend/tests/test_phase2_evidence.py backend/tests/test_adaptive_review.py backend/tests/test_operational_readiness.py backend/tests/test_chat_prompt_replay.py backend/tests/test_safety_guard.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -68,5 +73,5 @@ jobs:
         run: npm run lint
       - name: Build
         run: npm run build
-      - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=high
+      - name: Audit dependencies
+        run: npm audit --audit-level=high

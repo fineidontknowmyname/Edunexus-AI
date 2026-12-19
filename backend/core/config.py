@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     run_ingestion_in_process: bool = True
     ingestion_poll_interval_seconds: int = 300
     max_upload_mb: int = 20
+    max_document_pages: int = Field(default=80, ge=1)
+    max_image_pixels: int = Field(default=24_000_000, ge=1)
+    max_extracted_chars: int = Field(default=500_000, ge=1)
     fastembed_cache_path: str = ""
     mastery_v2_enabled: bool = False
 

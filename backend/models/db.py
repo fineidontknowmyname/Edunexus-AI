@@ -742,6 +742,7 @@ class IngestionJob(Base):
     status = Column(Enum(IngestionJobStatus), default=IngestionJobStatus.queued, nullable=False, index=True)
     attempts = Column(Integer, default=0, nullable=False)
     claimed_at = Column(DateTime, nullable=True)
+    available_at = Column(DateTime, nullable=True)
     error = Column(Text, nullable=True)
     chunk_count = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

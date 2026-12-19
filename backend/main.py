@@ -1,13 +1,14 @@
 import logging
 import sys
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -68,6 +69,22 @@ app = FastAPI(
 async def model_capacity_error(_request, exc: ModelCapacityError):
     return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": str(exc.retry_after)})
 
+
+@app.middleware("http")
+async def correlate_request(request: Request, call_next):
+    request_id = uuid4().hex
+    request.state.request_id = request_id
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        logger.error("Request %s failed (%s)", request_id, type(exc).__name__)
+        response = JSONResponse(
+            {"detail": "The request could not be completed. Please try again.", "request_id": request_id},
+            status_code=500,
+        )
+    response.headers["X-Request-ID"] = request_id
+    return response
+
 app.add_middleware(CSRFMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)
 app.add_middleware(
@@ -76,6 +93,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID", "X-SHA256-Checksum"],
 )
 # TrailingSlashMiddleware is added last so it becomes the *outermost* layer.
 # Starlette builds the stack in reverse-add order, meaning the last
@@ -103,31 +121,40 @@ def ping():
 
 
 @app.get("/api/health", tags=["health"])
+@app.get("/api/ready", tags=["health"])
 def health_check():
-    db_status = "connected"
-    vector_status = "ok"
+    db_status = "unavailable"
+    vector_status = "unchecked"
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
+            db_status = "connected"
+            vector_status = "unavailable"
             conn.execute(text("SELECT '[1,2,3]'::vector <=> '[1,2,4]'::vector"))
+            vector_status = "ok"
     except Exception:  # noqa: BLE001
-        logger.exception("Health check database probe failed")
-        db_status = "error"
-        vector_status = "error"
+        logger.warning("Readiness dependency check failed (database=%s, vector=%s)", db_status, vector_status)
 
-    if settings.llm_provider.lower() == "groq":
+    if settings.is_production or settings.llm_provider.lower() == "groq":
         llm_status = "configured" if settings.groq_api_key else "missing_api_key"
     else:
         llm_status = "configured"
 
     model_loaded = getattr(app.state, "embedding_model", None) is not None
-    all_ok = db_status == "connected" and llm_status == "configured" and model_loaded
+    worker = "external_or_disabled"
+    if settings.run_ingestion_in_process:
+        worker = "running" if ingestion_runner.worker_running() else "unavailable"
+    all_ok = (
+        db_status == "connected" and vector_status == "ok" and llm_status == "configured"
+        and model_loaded and worker != "unavailable"
+    )
 
-    return {
+    return JSONResponse({
         "status": "ok" if all_ok else "degraded",
         "environment": settings.environment,
         "db": db_status,
         "pgvector": vector_status,
         "llm": llm_status,
         "model": "loaded" if model_loaded else "loading",
-    }
+        "ingestion_worker": worker,
+    }, status_code=200 if all_ok else 503)

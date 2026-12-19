@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from backend.core.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = (".pdf", ".docx", ".jpg", ".jpeg", ".png", ".pptx", ".txt")
@@ -94,21 +96,25 @@ def validate_document_content(content: bytes, filename: str) -> tuple[str, str, 
             )
 
     # Format-specific deep integrity verification
-    if ext == ".docx":
+    if ext in {".docx", ".pptx"}:
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
-                # Word document must have word/document.xml
-                names = zf.namelist()
-                if "word/document.xml" not in names:
-                    raise ValueError("File is a ZIP archive but not a genuine Word (.docx) document.")
+                members = zf.infolist()
+                if len(members) > 5000 or sum(member.file_size for member in members) > 100 * 1024 * 1024:
+                    raise ValueError("Document exceeds the expanded archive limit.")
+                expected = "word/document.xml" if ext == ".docx" else "ppt/presentation.xml"
+                if expected not in zf.namelist():
+                    raise ValueError("The archive does not match the document type.")
         except zipfile.BadZipFile as e:
-            raise ValueError("Corrupted or invalid Word (.docx) document archive.") from e
+            raise ValueError("Corrupted or invalid document archive.") from e
 
     elif ext in IMAGE_EXTENSIONS:
         try:
             from PIL import Image, UnidentifiedImageError
 
             with Image.open(io.BytesIO(content)) as img:
+                if img.width * img.height > get_settings().max_image_pixels:
+                    raise ValueError("Image exceeds the pixel limit.")
                 format_name = (img.format or "").upper()
                 valid_formats = ("JPEG", "PNG")
                 if format_name not in valid_formats:
@@ -116,7 +122,7 @@ def validate_document_content(content: bytes, filename: str) -> tuple[str, str, 
                         f"Image format '{format_name}' is not supported. Please upload a genuine JPEG or PNG image."
                     )
                 img.verify()
-        except (UnidentifiedImageError, SyntaxError) as e:
+        except (UnidentifiedImageError, SyntaxError, Image.DecompressionBombError) as e:
             raise ValueError(f"Corrupted or invalid image file: {e}") from e
 
     elif ext == ".txt":
@@ -176,6 +182,7 @@ def extract_document_structure(file_path: str, filename: str) -> ExtractedDocume
         headings = _detect_headings(text)
         pages = [ExtractedPage(page_number=1, text=text, headings=headings)]
 
+    _check_extracted_limits(pages)
     if not pages or not any(p.text.strip() for p in pages):
         raise ValueError(f"No readable text could be extracted from '{filename}'.")
 
@@ -203,10 +210,20 @@ def extract_document_structure(file_path: str, filename: str) -> ExtractedDocume
     )
 
 
+def _check_extracted_limits(pages: list[ExtractedPage]) -> None:
+    settings = get_settings()
+    if len(pages) > settings.max_document_pages:
+        raise ValueError("Document exceeds the page limit.")
+    if sum(len(page.text) for page in pages) > settings.max_extracted_chars:
+        raise ValueError("Document exceeds the extracted-text limit.")
+
+
 def extract_multi_image_structure(image_tuples: list[tuple[str, str]]) -> ExtractedDocumentStructure:
     """Processes multiple uploaded images as consecutive pages of a multi-page scanned document."""
     if not image_tuples:
         raise ValueError("No images provided for multi-page extraction.")
+    if len(image_tuples) > get_settings().max_document_pages:
+        raise ValueError("Document exceeds the page limit.")
 
     pages: list[ExtractedPage] = []
     total_bytes = 0
@@ -221,6 +238,9 @@ def extract_multi_image_structure(image_tuples: list[tuple[str, str]]) -> Extrac
         page = _parse_image_page(path, ext, page_number=idx)
         pages.append(page)
 
+    _check_extracted_limits(pages)
+    if not any(page.text.strip() for page in pages):
+        raise ValueError("No readable text could be extracted from this scan.")
     combined_sections = [f"[Page {p.page_number}]\n{p.text}" for p in pages if p.text.strip()]
     full_text = "\n\n".join(combined_sections)
     all_headings: list[str] = []
@@ -257,7 +277,12 @@ def _parse_pdf_pages(path: Path) -> list[ExtractedPage]:
 
     doc = fitz.open(str(path))
     total_pages = len(doc)
+    if total_pages > get_settings().max_document_pages:
+        doc.close()
+        raise ValueError("Document exceeds the page limit.")
     extracted_pages: list[ExtractedPage] = []
+    extracted_chars = 0
+    settings = get_settings()
 
     for page_num in range(total_pages):
         page = doc.load_page(page_num)
@@ -279,6 +304,9 @@ def _parse_pdf_pages(path: Path) -> list[ExtractedPage]:
         is_ocr = False
         # If text is too sparse (< 50 chars), attempt page-level OCR
         if len(text.strip()) < 50:
+            if (page.rect.width * page.rect.height * (150 / 72) ** 2) > settings.max_image_pixels:
+                doc.close()
+                raise ValueError("PDF page exceeds the OCR pixel limit.")
             try:
                 from PIL import Image
 
@@ -292,6 +320,10 @@ def _parse_pdf_pages(path: Path) -> list[ExtractedPage]:
             except Exception as ocr_err:
                 logger.warning("OCR failed on PDF page %d: %s", page_num + 1, ocr_err)
 
+        extracted_chars += len(text)
+        if extracted_chars > settings.max_extracted_chars:
+            doc.close()
+            raise ValueError("Document exceeds the extracted-text limit.")
         if text.strip() or tables_data:
             extracted_pages.append(
                 ExtractedPage(
@@ -303,6 +335,7 @@ def _parse_pdf_pages(path: Path) -> list[ExtractedPage]:
                 )
             )
 
+    doc.close()
     return extracted_pages
 
 
@@ -376,11 +409,13 @@ def _parse_image_page(path: Path, extension: str, page_number: int = 1) -> Extra
 
     try:
         with Image.open(path) as img_check:
+            if img_check.width * img_check.height > get_settings().max_image_pixels:
+                raise ValueError("Image exceeds the pixel limit.")
             format_name = (img_check.format or "").upper()
             if format_name not in ("JPEG", "PNG"):
                 raise ValueError(f"Image format '{format_name}' is not supported.")
             img_check.verify()
-    except (UnidentifiedImageError, SyntaxError) as exc:
+    except (UnidentifiedImageError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ValueError(f"Corrupted or invalid image file: {exc}") from exc
 
     with Image.open(path) as raw_img:

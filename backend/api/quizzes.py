@@ -1405,7 +1405,7 @@ async def submit_attempt(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Quiz scoring or saving failed: {exc}")
+        raise HTTPException(status_code=500, detail="Could not save this attempt. Please try again.") from exc
 
     return {
         "attempt_id": attempt_id_str,

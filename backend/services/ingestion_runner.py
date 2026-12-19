@@ -15,6 +15,7 @@ class IngestionRunner:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._cycle_failed = False
 
     def start(self) -> None:
         if self._thread is not None:
@@ -38,9 +39,11 @@ class IngestionRunner:
         while not self._stop.is_set():
             try:
                 self._run_cycle()
+                self._cycle_failed = False
             except Exception:  # noqa: BLE001
+                self._cycle_failed = True
                 logger.exception("Ingestion runner cycle failed")
-            self._wake.wait(timeout=self._interval)
+            self._wake.wait(timeout=min(self._interval, 30))
             self._wake.clear()
 
     def _run_cycle(self) -> None:
@@ -74,3 +77,9 @@ def stop_runner() -> None:
 def notify_new_job() -> None:
     if _runner is not None:
         _runner.wake()
+
+
+def worker_running() -> bool:
+    runner = _runner
+    return bool(runner and runner._thread and runner._thread.is_alive()
+                and not runner._stop.is_set() and not runner._cycle_failed)

@@ -27,7 +27,7 @@ def register_user(
 
     existing = db.query(User).filter(User.email == email.lower()).first()
     if existing:
-        print(f"[AUTH ERROR] Register rejected — email already registered: {email}")
+        print(f"[AUTH ERROR] Register rejected — email already registered")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="An account with that email already exists.",
@@ -47,7 +47,7 @@ def register_user(
     db.commit()
     db.refresh(user)
 
-    print(f"[AUTH SUCCESS] Registered user {user.id} ({user.email}, role={user.role.value})")
+    print(f"[AUTH SUCCESS] Registered user {user.id} (role={user.role.value})")
 
     return {
         "id": str(user.id),
@@ -80,12 +80,11 @@ def _revoke_all_for_user(db: Session, user_id: UUID) -> None:
 
 
 def login_user(db: Session, email: str, password: str, client_timezone: str | None = None) -> dict:
-    print(f"[AUTH] Login attempt: email={email}")
 
     user: User | None = db.query(User).filter(User.email == email.lower()).with_for_update().first()
 
     if user is None or not verify_password(password, user.hashed_password):
-        print(f"[AUTH ERROR] Login rejected — invalid credentials for email={email}")
+        print(f"[AUTH ERROR] Login rejected — invalid credentials")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -103,7 +102,7 @@ def login_user(db: Session, email: str, password: str, client_timezone: str | No
         capture_client_timezone(user, client_timezone)
 
     access_token, refresh_token = issue_session(db, user)
-    print(f"[AUTH SUCCESS] Login OK for user {user.id} ({user.email}, role={user.role.value})")
+    print(f"[AUTH SUCCESS] Login OK for user {user.id} (role={user.role.value})")
 
     return {
         "user": user,
@@ -159,7 +158,7 @@ def revoke_refresh_token(db: Session, raw_token: str) -> None:
 
 
 def update_profile(db: Session, user: User, full_name: str) -> User:
-    print(f"[AUTH] Profile update: user={user.id} full_name={full_name!r}")
+    print(f"[AUTH] Profile update: user={user.id}")
     user.full_name = full_name
     db.commit()
     db.refresh(user)

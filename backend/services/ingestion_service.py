@@ -2,15 +2,17 @@ import json
 import logging
 import os
 import tempfile
-from typing import Any
+from typing import Any, Callable
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from backend.core.config import get_settings
 from backend.models.db import Chunk, Class, ClassContext, Document, DocumentFile, DocumentStatus
 from backend.pipeline.chunker import chunk_text
 from backend.pipeline.embedder import embed_texts
-from backend.pipeline.parser import extract_document_structure
-from backend.services import classification_service, curriculum_extraction_service, topic_graph_service
+from backend.pipeline.parser import extract_document_structure, extract_multi_image_structure
+from backend.services import classification_service, curriculum_extraction_service, source_archive, topic_graph_service
 
 logger = logging.getLogger(__name__)
 
@@ -49,29 +51,40 @@ def _materialize_upload(db: Session, doc: Document) -> tuple[str, DocumentFile |
     raise ValueError("The uploaded file is no longer available. Please upload the document again.")
 
 
-def process_job(db: Session, document_id: str, embedding_model: Any) -> dict:
+def process_job(
+    db: Session, document_id: str, embedding_model: Any, *,
+    before_publish: Callable[[], Any] | None = None,
+) -> dict:
     print(f"[INGESTION] Starting pipeline for Document ID: {document_id}")
 
     doc: Document | None = db.get(Document, document_id)
-    if doc is None:
-        raise ValueError(f"Document '{document_id}' not found in database.")
+    if doc is None or doc.deleted:
+        raise ValueError("Document is unavailable.")
 
     filename = doc.filename
-    doc.status = DocumentStatus.processing
-    db.commit()
+    if doc.is_indexed:
+        return {"document_id": document_id, "chunk_count": doc.chunk_count, "status": doc.status.value}
+    if before_publish is None:
+        doc.status = DocumentStatus.processing
+        db.commit()
 
     file_path, file_row = _materialize_upload(db, doc)
-    succeeded = False
-
-    subject_id, subject_name = _resolve_subject(db, doc)
-    print(
-        f"[INGESTION] Document '{doc.title}' | subject_id={subject_id} subject='{subject_name}' "
-        f"class_id={doc.class_id} unit={doc.unit} chapter={doc.chapter}"
-    )
-
     try:
+        subject_id, subject_name = _resolve_subject(db, doc)
         print(f"[INGESTION STEP 1/6] Structurally parsing '{filename}'...")
-        doc_structure = extract_document_structure(file_path=file_path, filename=filename)
+        if doc.mime_type == "application/zip" and (doc.processing_metadata or {}).get("original_pages_archived"):
+            settings = get_settings()
+            with tempfile.TemporaryDirectory() as scratch:
+                image_paths = []
+                for index, (name, content) in enumerate(source_archive.read_scan(
+                    file_path, settings.max_document_pages, settings.max_upload_mb * 1024 * 1024,
+                )):
+                    image_path = Path(scratch) / f"page-{index}{Path(name).suffix}"
+                    image_path.write_bytes(content)
+                    image_paths.append((str(image_path), name))
+                doc_structure = extract_multi_image_structure(image_paths)
+        else:
+            doc_structure = extract_document_structure(file_path=file_path, filename=filename)
         print(f"[INGESTION STEP 1 DONE] Parsed {doc_structure.page_count} pages, {len(doc_structure.full_text):,} chars.")
 
         # Update document checksum and metadata
@@ -104,7 +117,22 @@ def process_job(db: Session, document_id: str, embedding_model: Any) -> dict:
         assigned = sum(1 for v in topic_by_index.values() if v)
         print(f"[INGESTION STEP 4 DONE] {assigned}/{len(chunks_data)} chunks tagged to a topic.")
 
-        print(f"[INGESTION STEP 5/6] Storing {len(chunks_data)} chunks...")
+        candidates = curriculum_extraction_service.extract_curriculum_hierarchy(
+            doc_structure, subject_name=subject_name,
+        )
+        if before_publish is not None:
+            before_publish()
+            db.refresh(doc, with_for_update=True)
+            if doc.deleted:
+                raise ValueError("Document is unavailable.")
+            if doc.is_indexed:
+                return {"document_id": document_id, "chunk_count": doc.chunk_count, "status": doc.status.value}
+            if db.query(Chunk.id).filter(Chunk.document_id == doc.id).first() is not None:
+                raise ValueError("A partial index from an earlier run requires review.")
+            # Refresh discards metadata changes prepared before the publishing lock.
+            doc.file_hash_sha256 = doc.file_hash_sha256 or doc_structure.sha256_hash
+            doc.mime_type = doc.mime_type or doc_structure.mime_type
+            doc.file_size_bytes = doc.file_size_bytes or doc_structure.file_size_bytes
         for i, (chunk_data, vector) in enumerate(zip(chunks_data, embeddings)):
             db.add(
                 Chunk(
@@ -128,24 +156,21 @@ def process_job(db: Session, document_id: str, embedding_model: Any) -> dict:
 
         print("[INGESTION STEP 6/6] Curriculum Extraction & Finalising...")
         # Extract curriculum candidates (Units, Topics, Subtopics, Learning Objectives)
-        candidates = curriculum_extraction_service.extract_curriculum_hierarchy(
-            doc_structure, subject_name=subject_name
-        )
-
         curriculum_stats = {}
         if candidates and doc.subject_id:
             curriculum_stats = curriculum_extraction_service.persist_curriculum_candidates(
-                db, doc, candidates
+                db, doc, candidates, commit=False
             )
             print(f"[INGESTION CURRICULUM] Extracted candidates: {curriculum_stats}")
             # If candidates were extracted, require faculty review
-            doc.status = DocumentStatus.review_required
+            doc.status = DocumentStatus.review_required if any(curriculum_stats.values()) else DocumentStatus.ready
         else:
             doc.status = DocumentStatus.ready
 
         doc.is_indexed = True
         doc.chunk_count = len(chunks_data)
         doc.processing_metadata = {
+            **(doc.processing_metadata or {}),
             "page_count": doc_structure.page_count,
             "sha256": doc.file_hash_sha256,
             "mime_type": doc.mime_type,
@@ -159,8 +184,8 @@ def process_job(db: Session, document_id: str, embedding_model: Any) -> dict:
         _auto_mark_topics_taught(db, doc, [t for t in topic_by_index.values() if t])
 
         # PRESERVE ORIGINAL DOCUMENT: DocumentFile is never deleted after extraction!
-        db.commit()
-        succeeded = True
+        if before_publish is None:
+            db.commit()
         print(f"[INGESTION SUCCESS] '{filename}' preserved, {len(chunks_data)} chunks stored. Status: {doc.status.value}")
         return {
             "document_id": document_id,
@@ -171,12 +196,14 @@ def process_job(db: Session, document_id: str, embedding_model: Any) -> dict:
 
     except Exception as e:
         db.rollback()
+        if before_publish is not None:
+            raise
         # Mark document failure and preserve error message without deleting DocumentFile
         try:
             doc_fail = db.get(Document, document_id)
             if doc_fail is not None:
                 doc_fail.status = DocumentStatus.failed
-                doc_fail.error_message = str(e)[:1000]
+                doc_fail.error_message = "The upload could not be processed."
                 db.commit()
         except Exception:
             db.rollback()
@@ -186,13 +213,11 @@ def process_job(db: Session, document_id: str, embedding_model: Any) -> dict:
 
     finally:
         # Only cleanup temporary disk scratch file, NEVER the database DocumentFile
-        if file_path and os.path.exists(file_path):
-            # Check if this was a temporary file
-            if tempfile.gettempdir() in os.path.abspath(file_path):
-                try:
-                    os.remove(file_path)
-                except OSError as cleanup_err:
-                    logger.warning("Failed to remove temp file '%s': %s", file_path, cleanup_err)
+        if file_row is not None:
+            try:
+                os.remove(file_path)
+            except OSError:
+                logger.warning("Could not remove a temporary file for document %s", document_id)
 
 
 def _classify(

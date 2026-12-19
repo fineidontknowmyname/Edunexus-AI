@@ -1,4 +1,7 @@
 import os
+from io import BytesIO
+from zipfile import ZipFile
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import bcrypt
@@ -13,9 +16,10 @@ from backend.core.database import get_db
 from backend.core.security import create_access_token, hash_password, verify_password
 from backend.main import app
 from backend.models.db import (
-    Base, Category, Class, Document, LearningObjective, Misconception, PrerequisiteMap,
+    Base, Category, Class, Document, DocumentFile, IngestionJob, IngestionJobStatus, LearningObjective, Misconception, PrerequisiteMap,
     Quiz, QuizAttempt, RefreshToken, Subject, SyllabusSubtopic, User, UserRole,
 )
+from backend.services import ingestion_jobs
 
 
 def test_new_password_hash_distinguishes_long_unicode_suffixes():
@@ -52,7 +56,7 @@ def security_engine():
     tables = (
         User, RefreshToken, Category, Subject, Class, Document,
         PrerequisiteMap, SyllabusSubtopic, LearningObjective,
-        Quiz, QuizAttempt, Misconception,
+        Quiz, QuizAttempt, Misconception, IngestionJob, DocumentFile,
     )
     schema_created = False
     try:
@@ -202,3 +206,78 @@ def test_educator_review_requires_class_ownership_and_keeps_rationale(security_c
         assert reviewed.reviewed_by_id == owner.id
         assert reviewed.review_note == rationale["rationale"]
         assert reviewed.reviewed_at is not None
+
+
+def test_expired_ingestion_claim_cannot_publish_after_reassignment(security_engine):
+    with Session(security_engine) as db:
+        educator = User(email=f"{uuid4().hex}@example.com", full_name="Teacher", hashed_password="unused",
+                        role=UserRole.educator)
+        db.add(educator)
+        db.flush()
+        classroom = Class(name="Processing class", join_code=uuid4().hex[:10], educator_id=educator.id)
+        db.add(classroom)
+        db.flush()
+        document = Document(title="Notes", filename="notes.txt", class_id=classroom.id, uploaded_by_id=educator.id)
+        db.add(document)
+        db.flush()
+        job_id = str(ingestion_jobs.enqueue(db, document.id).id)
+        db.commit()
+        job = ingestion_jobs.claim_next(db)
+        old_attempt = job.attempts
+        job.claimed_at = datetime.utcnow() - timedelta(seconds=ingestion_jobs.STALE_AFTER_SECONDS + 1)
+        db.commit()
+        assert ingestion_jobs.sweep_stale(db) == 1
+        assert ingestion_jobs.claim_next(db) is None
+        job.available_at = datetime.utcnow() - timedelta(seconds=1)
+        db.commit()
+        replacement = ingestion_jobs.claim_next(db)
+        assert replacement.attempts == old_attempt + 1
+        with pytest.raises(ingestion_jobs.ClaimLost):
+            ingestion_jobs._lock_claim(db, job_id, old_attempt)
+        assert ingestion_jobs._lock_claim(db, job_id, replacement.attempts).status == IngestionJobStatus.processing
+        replacement.status = IngestionJobStatus.done
+        db.commit()
+
+
+def test_scans_queue_without_ocr_and_retries_reuse_the_archive(security_client, security_engine, monkeypatch):
+    from PIL import Image
+
+    def unexpected_ocr(*_args, **_kwargs):
+        pytest.fail("OCR ran in the upload handler.")
+
+    monkeypatch.setattr("backend.pipeline.parser._parse_image_page", unexpected_ocr)
+    with Session(security_engine, expire_on_commit=False) as db:
+        educator = User(email=f"{uuid4().hex}@example.com", full_name="Teacher", hashed_password="unused",
+                        role=UserRole.educator)
+        db.add(educator)
+        db.flush()
+        classroom = Class(name="Scan class", join_code=uuid4().hex[:10], educator_id=educator.id)
+        db.add(classroom)
+        db.commit()
+    pages = []
+    for color in ("white", "blue"):
+        image = BytesIO()
+        Image.new("RGB", (200, 200), color).save(image, format="PNG")
+        pages.append(image.getvalue())
+    headers = {"Authorization": f"Bearer {create_access_token(educator.id, educator.role.value)}"}
+    prefix = "/api/v1/documents"
+    upload = security_client.post(
+        f"{prefix}/syllabus-upload", headers=headers, data={"class_id": str(classroom.id)},
+        files=[("files", (f"{n}.png", page, "image/png")) for n, page in enumerate(pages)],
+    )
+    assert upload.status_code == 202, upload.text
+    job_id, document_id = upload.json()["job_id"], upload.json()["document_id"]
+    with Session(security_engine) as db:
+        job = db.get(IngestionJob, job_id)
+        assert job.status == IngestionJobStatus.queued
+        job.status = IngestionJobStatus.failed
+        db.commit()
+    original = security_client.get(f"{prefix}/{document_id}/file", headers=headers)
+    assert original.status_code == 200
+    with ZipFile(BytesIO(original.content)) as archive:
+        assert [archive.read(name) for name in archive.namelist() if name.startswith("pages/")] == pages
+    retry_url = f"{prefix}/status/{job_id}/retry"
+    restart = security_client.post(retry_url, headers=headers)
+    assert restart.status_code == 202
+    again = security_client.post(retry_url, headers=headers)
+    assert again.json()["job_id"] == restart.json()["job_id"]

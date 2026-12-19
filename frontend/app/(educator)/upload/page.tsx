@@ -355,6 +355,20 @@ function UploadCard({
 
   const step = !job ? 0 : !jobStatus || jobStatus.status === "processing" ? 1 : jobStatus.status === "ready" ? 2 : -1;
 
+  async function retryUpload() {
+    if (!job || submitting) return;
+    setSubmitting(true);
+    setUploadError(null);
+    try {
+      const response = await apiFetch<{ job_id: string }>(`/documents/status/${job.id}/retry`, { method: "POST" });
+      setJob({ ...job, id: response.job_id });
+    } catch (error) {
+      setUploadError(errorMessage(error, "Could not restart processing."));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <Card>
       <CardHeader icon={<UploadCloud className="h-4 w-4" />} title="Upload a chapter" description={`Adds to ${activeClass.name}. PDF, PPTX, DOCX or TXT, up to ${formatBytes(UPLOAD_MAX_BYTES)}.`} />
@@ -436,9 +450,14 @@ function UploadCard({
           {jobStatus?.status === "failed" && (
             <p className="mt-2 flex items-start gap-1.5 text-xs text-danger">
               <XCircle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
-              {jobStatus.detail || "Indexing failed. Try re-uploading the file."}
+                {jobStatus.detail || "The upload could not be processed."}
             </p>
           )}
+            {jobStatus?.status === "failed" && (
+              <Button type="button" size="sm" variant="outline" loading={submitting} onClick={retryUpload}>
+                Retry saved upload
+              </Button>
+            )}
           {jobError && !jobDone && <p className="mt-2 text-xs text-warning">Status check failed: {jobError}. Retrying…</p>}
         </div>
       )}

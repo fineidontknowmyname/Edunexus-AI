@@ -163,10 +163,10 @@ body.dark {
   --shadow-panel: var(--shadow);
   --shadow-popover: var(--shadow);
 
-  --font-sans: var(--font-sans), 'DM Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-serif: var(--font-serif), 'Instrument Serif', Georgia, serif;
-  --font-display: var(--font-serif), 'Instrument Serif', Georgia, serif;
-  --font-mono: var(--font-mono), 'DM Mono', monospace;
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --font-serif: Georgia, "Times New Roman", serif;
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 
 @layer base {

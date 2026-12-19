@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,30 @@ STALE_AFTER_SECONDS = 15 * 60
 MAX_ATTEMPTS = 3
 
 
+class ClaimLost(RuntimeError):
+    pass
+
+
+def _lock_claim(db: Session, job_id: str, attempt: int) -> IngestionJob:
+    job = db.get(IngestionJob, job_id, populate_existing=True, with_for_update=True)
+    if job is None or job.attempts != attempt or job.status != IngestionJobStatus.processing:
+        raise ClaimLost()
+    return job
+
+
+def _renew_claim(session_factory, job_id: str, attempt: int, stop: threading.Event) -> None:
+    while not stop.wait(STALE_AFTER_SECONDS / 3):
+        try:
+            with session_factory() as db:
+                job = _lock_claim(db, job_id, attempt)
+                job.claimed_at = datetime.utcnow()
+                db.commit()
+        except ClaimLost:
+            return
+        except Exception:
+            logger.warning("Ingestion heartbeat failed for job %s", job_id)
+
+
 def enqueue(db: Session, document_id) -> IngestionJob:
     job = IngestionJob(document_id=document_id, status=IngestionJobStatus.queued)
     db.add(job)
@@ -25,7 +50,7 @@ def enqueue(db: Session, document_id) -> IngestionJob:
 
 def _fail_document(db: Session, document_id) -> None:
     doc = db.get(Document, document_id)
-    if doc is not None and doc.status != DocumentStatus.ready:
+    if doc is not None and not doc.deleted and not doc.is_indexed:
         doc.status = DocumentStatus.failed
     # PRESERVE ORIGINAL DOCUMENT: Never delete DocumentFile even on failure!
 
@@ -36,11 +61,12 @@ def claim_next(db: Session) -> IngestionJob | None:
             """
             SELECT id FROM ingestion_jobs
             WHERE status = 'queued'
+            AND (available_at IS NULL OR available_at <= :now)
             ORDER BY created_at
             FOR UPDATE SKIP LOCKED
             LIMIT 1
             """
-        )
+        ), {"now": datetime.utcnow()},
     ).first()
     if row is None:
         return None
@@ -49,36 +75,18 @@ def claim_next(db: Session) -> IngestionJob | None:
     job.status = IngestionJobStatus.processing
     job.attempts += 1
     job.claimed_at = datetime.utcnow()
+    job.available_at = None
+    doc = db.get(Document, job.document_id)
+    if doc is not None and not doc.deleted and not doc.is_indexed:
+        doc.status = DocumentStatus.processing
     db.commit()
     db.refresh(job)
     print(f"[INGESTION QUEUE] Claimed job {job.id} (attempt {job.attempts})")
     return job
 
 
-def mark(
-    db: Session,
-    job_id: str,
-    status: IngestionJobStatus,
-    *,
-    error: str | None = None,
-    chunk_count: int | None = None,
-) -> None:
-    job = db.get(IngestionJob, job_id)
-    if job is None:
-        return
-    job.status = status
-    if error is not None:
-        job.error = error[:2000]
-    if chunk_count is not None:
-        job.chunk_count = chunk_count
-    db.commit()
-    print(f"[INGESTION QUEUE] Job {job_id} -> {status.value}")
-
-
-def requeue(db: Session, job_id: str, error: str | None = None) -> None:
-    job = db.get(IngestionJob, job_id)
-    if job is None:
-        return
+def _retry_locked_job(db: Session, job: IngestionJob, error: str | None = None) -> None:
+    job_id = job.id
     if job.attempts >= MAX_ATTEMPTS:
         job.status = IngestionJobStatus.failed
         job.error = (error or "max attempts exceeded")[:2000]
@@ -87,9 +95,9 @@ def requeue(db: Session, job_id: str, error: str | None = None) -> None:
     else:
         job.status = IngestionJobStatus.queued
         job.claimed_at = None
+        job.available_at = datetime.utcnow() + timedelta(seconds=30 * 2 ** (job.attempts - 1))
         job.error = (error or "")[:2000]
         print(f"[INGESTION QUEUE] Job {job_id} re-queued (attempt {job.attempts})")
-    db.commit()
 
 
 def sweep_stale(db: Session) -> int:
@@ -100,10 +108,12 @@ def sweep_stale(db: Session) -> int:
             IngestionJob.status == IngestionJobStatus.processing,
             IngestionJob.claimed_at < cutoff,
         )
+        .with_for_update(skip_locked=True)
         .all()
     )
     for job in stale:
-        requeue(db, str(job.id), error="reclaimed after stale timeout")
+        _retry_locked_job(db, job, error="Processing was interrupted. The original upload is preserved.")
+    db.commit()
     if stale:
         print(f"[INGESTION QUEUE] Swept {len(stale)} stale job(s) back to the queue")
     return len(stale)
@@ -119,21 +129,42 @@ def drain_once(session_factory, embedding_model: Any) -> bool:
             return False
         job_id = str(job.id)
         document_id = str(job.document_id)
+        attempt = job.attempts
     finally:
         db.close()
 
     work_db: Session = session_factory()
+    stop = threading.Event()
+    heartbeat = threading.Thread(target=_renew_claim, args=(session_factory, job_id, attempt, stop), daemon=True)
+    heartbeat.start()
     try:
-        result = process_job(work_db, document_id=document_id, embedding_model=embedding_model)
-        mark(work_db, job_id, IngestionJobStatus.done, chunk_count=result.get("chunk_count"))
-    except ValueError as exc:
-        logger.warning("Ingestion job %s failed permanently: %s", job_id, exc)
-        _fail_document(work_db, document_id)
-        mark(work_db, job_id, IngestionJobStatus.failed, error=str(exc))
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Ingestion job %s failed", job_id)
-        requeue(work_db, job_id, error=str(exc))
+        result = process_job(
+            work_db, document_id=document_id, embedding_model=embedding_model,
+            before_publish=lambda: _lock_claim(work_db, job_id, attempt),
+        )
+        job = _lock_claim(work_db, job_id, attempt)
+        job.status = IngestionJobStatus.done
+        job.error = None
+        job.chunk_count = result["chunk_count"]
+        work_db.commit()
+    except ClaimLost:
+        work_db.rollback()
+    except Exception as exc:
+        work_db.rollback()
+        logger.warning("Ingestion job %s failed (%s)", job_id, type(exc).__name__)
+        try:
+            job = _lock_claim(work_db, job_id, attempt)
+            if isinstance(exc, ValueError):
+                job.status = IngestionJobStatus.failed
+                job.error = "The upload could not be processed. Check the original file and try again."
+                _fail_document(work_db, document_id)
+            else:
+                _retry_locked_job(work_db, job, "Processing failed. The original upload is preserved.")
+            work_db.commit()
+        except ClaimLost:
+            work_db.rollback()
     finally:
+        stop.set()
         work_db.close()
     return True
 
@@ -152,5 +183,9 @@ def status_payload(db: Session, job_id: str) -> dict | None:
         "document_id": str(job.document_id),
         "status": external,
         "chunk_count": job.chunk_count or 0,
-        "detail": job.error,
+        "detail": (
+            "The upload could not be processed. The original file is preserved."
+            if job.status == IngestionJobStatus.failed
+            else "Processing will retry automatically." if job.available_at else None
+        ),
     }
