@@ -1015,7 +1015,8 @@ async def generate_quiz(
 
     seed_vector = embed_single(f"{subject or 'curriculum'} chapter {chapter}", model=embedding_model)
     chunks_with_sim = rag_service.retrieve_chunks(
-        db, subject, seed_vector, top_k=12, chapter_scope=[chapter], subject_id=subject_id, class_id=class_id
+        db, subject, seed_vector, top_k=12, chapter_scope=None if document_id else [chapter],
+        subject_id=subject_id, class_id=class_id, document_id=document_id, ready_only=True,
     )
 
     if not chunks_with_sim:

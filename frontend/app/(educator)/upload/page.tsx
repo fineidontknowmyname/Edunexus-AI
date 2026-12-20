@@ -1,14 +1,13 @@
 "use client";
 
 import { DragEvent, FormEvent, Suspense, useEffect, useRef, useState } from "react";
-import { CheckCircle2, FileText, FileUp, Loader2, Plus, School, Trash2, UploadCloud, XCircle } from "lucide-react";
+import { FileText, FileUp, Loader2, Plus, School, Trash2, UploadCloud } from "lucide-react";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useApi } from "../../lib/hooks/useApi";
-import { usePoll } from "../../lib/hooks/usePoll";
 import { useClassParam, useClasses } from "../../lib/hooks/useClasses";
 import { UPLOAD_MAX_BYTES } from "../../lib/constants";
 import { formatBytes, formatRelative } from "../../lib/format";
-import type { ClassRow, DocumentRow, JobStatus, Subject, UploadJobResponse } from "../../lib/types";
+import type { ClassRow, DocumentRow, Subject, UploadJobResponse } from "../../lib/types";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { Input, Select } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
@@ -151,12 +150,13 @@ function ClassMaterials({
   const [listError, setListError] = useState<string | null>(null);
   const reloadDocs = documents.reload;
 
-  const anyProcessing = (documents.data ?? []).some((d) => d.status === "processing" || d.status === "pending");
+  const anyProcessing = (documents.data ?? []).some((d) => d.ingestion_status === "queued" || d.ingestion_status === "processing");
+  const documentsLoading = documents.loading;
   useEffect(() => {
-    if (!anyProcessing) return;
-    const timer = setInterval(reloadDocs, 4000);
-    return () => clearInterval(timer);
-  }, [anyProcessing, reloadDocs]);
+    if (!anyProcessing || documentsLoading) return;
+    const timer = window.setTimeout(reloadDocs, 4000);
+    return () => window.clearTimeout(timer);
+  }, [anyProcessing, documentsLoading, reloadDocs]);
 
   async function confirmDelete() {
     if (!pendingDelete) return;
@@ -229,13 +229,14 @@ function ClassMaterials({
                         <p className="truncate font-mono text-[11px] text-muted uppercase tracking-[0.04em]">{doc.chapter_name || doc.filename}</p>
                       </td>
                       <td className="px-3 py-3 font-mono text-xs text-muted">{doc.unit ?? "—"} / {doc.chapter ?? "—"}</td>
-                      <td className="px-3 py-3"><DocumentStatusBadge status={doc.status} /></td>
+                      <td className="px-3 py-3"><UploadStatus document={doc} /></td>
                       <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-muted">{doc.chunk_count}</td>
                       <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-muted">{formatRelative(doc.created_at)}</td>
                       <td className="px-6 py-3 text-right">
                         {doc.status === "review_required" && (
                           <Button variant="outline" size="sm" className="mr-2" onClick={() => setReviewing(doc)}>Review curriculum</Button>
                         )}
+                        {doc.retry_job_id && <RetryUpload jobId={doc.retry_job_id} onRetry={reloadDocs} />}
                         <Button variant="ghost" size="icon" aria-label={`Delete ${doc.title}`} onClick={() => setPendingDelete(doc)}>
                           <Trash2 className="h-4 w-4" aria-hidden />
                         </Button>
@@ -253,10 +254,11 @@ function ClassMaterials({
                     <p className="font-mono text-xs text-muted">
                       Unit {doc.unit ?? "—"} · Ch {doc.chapter ?? "—"} · {doc.chunk_count} chunks
                     </p>
-                    <div className="mt-1.5"><DocumentStatusBadge status={doc.status} /></div>
+                    <div className="mt-1.5"><UploadStatus document={doc} /></div>
                     {doc.status === "review_required" && (
                       <Button variant="outline" size="sm" className="mt-2" onClick={() => setReviewing(doc)}>Review curriculum</Button>
                     )}
+                    {doc.retry_job_id && <RetryUpload jobId={doc.retry_job_id} onRetry={reloadDocs} />}
                   </div>
                   <Button variant="ghost" size="icon" aria-label={`Delete ${doc.title}`} onClick={() => setPendingDelete(doc)}>
                     <Trash2 className="h-4 w-4" aria-hidden />
@@ -288,6 +290,43 @@ function ClassMaterials({
   );
 }
 
+function UploadStatus({ document }: { document: DocumentRow }) {
+  const status = document.ingestion_status === "queued" ? "pending" : document.status;
+  return (
+    <>
+      <DocumentStatusBadge status={status} />
+      {status === "failed" && (
+        <p className="mt-1 text-xs text-muted">{document.retry_job_id ? "Original saved." : "Try uploading a corrected file."}</p>
+      )}
+    </>
+  );
+}
+
+function RetryUpload({ jobId, onRetry }: { jobId: string; onRetry: () => void }) {
+  const [retrying, setRetrying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function retry() {
+    setRetrying(true);
+    setError(null);
+    try {
+      await apiFetch(`/documents/status/${jobId}/retry`, { method: "POST" });
+      onRetry();
+    } catch (err) {
+      setError(errorMessage(err, "Could not restart processing."));
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  return (
+    <div className="inline-block py-1 align-middle">
+      <Button variant="outline" size="sm" loading={retrying} onClick={retry}>Retry saved upload</Button>
+      {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
+
 function UploadCard({
   activeClass,
   onUploaded,
@@ -305,22 +344,11 @@ function UploadCard({
   const [chapterName, setChapterName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [job, setJob] = useState<{ id: string; title: string } | null>(null);
-
-
-  const { data: jobStatus, error: jobError } = usePoll<JobStatus>(job?.id ?? null, () => apiFetch<JobStatus>(`/documents/status/${job?.id}`), {
-    intervalMs: 3000,
-    until: (d) => d.status === "ready" || d.status === "failed",
-  });
-
-  const jobDone = jobStatus?.status === "ready" || jobStatus?.status === "failed";
-  const needsReview = jobStatus?.document_status === "review_required";
-  useEffect(() => {
-    if (jobDone) onUploaded();
-  }, [jobDone, onUploaded]);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
 
   function pick(selected: File | null) {
     setUploadError(null);
+    setUploadNotice(null);
     if (!selected) return;
     const problem = validateFile(selected);
     setFileError(problem);
@@ -355,31 +383,17 @@ function UploadCard({
 
     try {
       const result = await apiFetch<UploadJobResponse>("/documents/upload", { method: "POST", body: formData });
-      setJob({ id: result.job_id, title: title.trim() || file.name });
+      setUploadNotice(result.duplicate
+        ? "This file is already in Documents. Check its status there."
+        : "Upload saved. You can follow its progress in Documents.");
       setFile(null);
       setTitle("");
       setChapterName("");
-      setChapter((c) => c + 1);
+      if (!result.duplicate) setChapter((c) => c + 1);
       if (fileInputRef.current) fileInputRef.current.value = "";
       onUploaded();
     } catch (err) {
       setUploadError(errorMessage(err, "Upload failed."));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  const step = !job ? 0 : !jobStatus || jobStatus.status === "processing" ? 1 : jobStatus.status === "ready" ? 2 : -1;
-
-  async function retryUpload() {
-    if (!job || submitting) return;
-    setSubmitting(true);
-    setUploadError(null);
-    try {
-      const response = await apiFetch<{ job_id: string }>(`/documents/status/${job.id}/retry`, { method: "POST" });
-      setJob({ ...job, id: response.job_id });
-    } catch (error) {
-      setUploadError(errorMessage(error, "Could not restart processing."));
     } finally {
       setSubmitting(false);
     }
@@ -442,43 +456,7 @@ function UploadCard({
         </Button>
       </form>
 
-      {job && (
-        <div className="mt-5 rounded-[2px] border border-line bg-surface2 p-4" aria-live="polite">
-          <p className="truncate font-serif text-[15px] text-ink">{job.title}</p>
-          <ol className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            {["Uploaded", "Indexing", needsReview ? "Needs review" : "Ready"].map((label, i) => {
-              const done = step > i || (step === 2 && i === 2);
-              const current = step === i;
-              return (
-                <li key={label} className="flex items-center gap-2">
-                  <span className={cn("inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-[0.04em]", done ? "text-accent-green" : current ? "text-accent-red" : "text-muted")}>
-                    {done ? <CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> : current ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <span className="h-3.5 w-3.5 rounded-full border border-line" aria-hidden />}
-                    {label}
-                  </span>
-                  {i < 2 && <span className="h-px w-5 bg-line" aria-hidden />}
-                </li>
-              );
-            })}
-          </ol>
-          {jobStatus?.status === "ready" && (
-            <p className="mt-2 text-xs text-secondary">
-              {jobStatus.chunk_count ?? 0} passages indexed. {needsReview ? "Curriculum candidates are awaiting educator review." : "Students can ask about this now."}
-            </p>
-          )}
-          {jobStatus?.status === "failed" && (
-            <p className="mt-2 flex items-start gap-1.5 text-xs text-danger">
-              <XCircle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
-                {jobStatus.detail || "The upload could not be processed."}
-            </p>
-          )}
-            {jobStatus?.status === "failed" && (
-              <Button type="button" size="sm" variant="outline" loading={submitting} onClick={retryUpload}>
-                Retry saved upload
-              </Button>
-            )}
-          {jobError && !jobDone && <p className="mt-2 text-xs text-warning">Status check failed: {jobError}. Retrying…</p>}
-        </div>
-      )}
+      {uploadNotice && <p role="status" className="mt-3 text-sm text-muted">{uploadNotice}</p>}
     </Card>
   );
 }

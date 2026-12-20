@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from backend.core import topic_graph
 from backend.llm.model_pool import LLMProvider, model_pool
 from backend.llm.prompts import SYSTEM_PROMPT
-from backend.models.db import Chunk, Document
+from backend.models.db import Chunk, Document, DocumentStatus
 
 SIMILARITY_CURRICULUM_THRESHOLD = 0.35
 TOP_K_CHUNKS = 3
@@ -51,30 +51,22 @@ def retrieve_chunks(
     chapter_scope: list[int] | None = None,
     subject_id: str | None = None,
     class_id: str | None = None,
+    document_id: str | None = None,
+    ready_only: bool = False,
 ) -> list[tuple[Chunk, float]]:
     if class_id is None:
         raise ValueError("Curriculum retrieval must be scoped to a class.")
     distance_expr = Chunk.embedding.cosine_distance(query_vector)
 
-    results: list[tuple[Chunk, float]] = []
+    query = _scoped_query(db, distance_expr, class_id, subject, subject_id)
+    if document_id is not None:
+        query = query.filter(Document.id == document_id)
+    if ready_only:
+        query = query.filter(Document.status == DocumentStatus.ready, Document.is_indexed.is_(True))
     if chapter_scope is not None:
-        rows = (
-            _scoped_query(db, distance_expr, class_id, subject, subject_id)
-            .filter(Chunk.chapter.in_(chapter_scope))
-            .order_by(distance_expr)
-            .limit(top_k)
-            .all()
-        )
-        results = [(chunk, 1 - distance) for chunk, distance in rows]
-
-    if chapter_scope is None:
-        rows = (
-            _scoped_query(db, distance_expr, class_id, subject, subject_id)
-            .order_by(distance_expr)
-            .limit(top_k)
-            .all()
-        )
-        results = [(chunk, 1 - distance) for chunk, distance in rows]
+        query = query.filter(Chunk.chapter.in_(chapter_scope))
+    rows = query.order_by(distance_expr).limit(top_k).all()
+    results = [(chunk, 1 - distance) for chunk, distance in rows]
 
     top_sim = results[0][1] if results else 0.0
     print(f"[RAG] Retrieved {len(results)} chunk(s) for class={class_id} subject={subject_id} | top_similarity={top_sim:.3f}")

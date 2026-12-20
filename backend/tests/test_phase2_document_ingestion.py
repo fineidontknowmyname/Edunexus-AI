@@ -233,9 +233,8 @@ def test_validate_document_content_rejects_fake_docx():
         zf.writestr("test.txt", "not a word document")
     fake_docx = buf.getvalue()
 
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError, match="The archive does not match the document type"):
         validate_document_content(fake_docx, "fake.docx")
-    assert "not a genuine Word" in str(exc.value)
 
 
 def test_pdf_structural_extraction_preserves_page_provenance(sample_pdf_path):

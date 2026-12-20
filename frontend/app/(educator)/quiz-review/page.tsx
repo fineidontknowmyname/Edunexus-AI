@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, Suspense, useState } from "react";
+import { FormEvent, Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -36,11 +36,11 @@ import type {
   ReviewStatus,
 } from "../../lib/types";
 import { Card, CardHeader } from "../../components/ui/Card";
-import { Input } from "../../components/ui/Input";
+import { Input, Select } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { Modal } from "../../components/ui/Modal";
-import { Alert, EmptyState, ErrorState, PageSkeleton, SkeletonCard } from "../../components/ui/Feedback";
+import { Alert, EmptyState, ErrorState, PageSkeleton, SkeletonCard, SkeletonText } from "../../components/ui/Feedback";
 import { PageContainer, PageHeader } from "../../components/ui/PageHeader";
 import { ClassPicker } from "../../components/layout/ClassPicker";
 import { ProgressBar } from "../../components/ui/Stat";
@@ -118,7 +118,15 @@ function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [coverageQuizId, setCoverageQuizId] = useState<string | null>(null);
 
-  const readyDocs = (documents.data ?? []).filter((d) => d.status === "ready");
+  const { reload: reloadDocuments } = documents;
+  const hasActiveUploads = documents.data?.some((doc) => doc.ingestion_status === "queued" || doc.ingestion_status === "processing");
+  useEffect(() => {
+    if (!hasActiveUploads || documents.loading) return;
+    const timer = window.setTimeout(reloadDocuments, 4000);
+    return () => window.clearTimeout(timer);
+  }, [hasActiveUploads, documents.loading, reloadDocuments]);
+
+  const readyDocs = (documents.data ?? []).filter((doc) => doc.quiz_ready);
   const allQuizzes = quizzesQuery.data ?? [];
   const filteredQuizzes = allQuizzes.filter((q) => {
     if (filter === "all") return true;
@@ -131,12 +139,11 @@ function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start">
       <div className="flex flex-col gap-6">
-        <GenerateCard
-          activeClass={activeClass}
-          hasContent={documents.data ? readyDocs.length > 0 : true}
-          docs={readyDocs}
-          onGenerated={quizzesQuery.reload}
-        />
+        {documents.error ? (
+          <ErrorState message={documents.error} onRetry={reloadDocuments} />
+        ) : documents.data ? (
+          <GenerateCard activeClass={activeClass} docs={readyDocs} onGenerated={quizzesQuery.reload} />
+        ) : <SkeletonText lines={3} />}
       </div>
 
       <section aria-labelledby="quizzes-heading" className="flex min-w-0 flex-col gap-4">
@@ -1430,18 +1437,17 @@ function CoverageAnalysisModal({
 
 function GenerateCard({
   activeClass,
-  hasContent,
   docs,
   onGenerated,
 }: {
   activeClass: ClassRow;
-  hasContent: boolean;
   docs: DocumentRow[];
   onGenerated: () => void;
 }) {
   const [title, setTitle] = useState("");
-  const [unit, setUnit] = useState(docs[0]?.unit ?? 1);
-  const [chapter, setChapter] = useState(docs[0]?.chapter ?? 1);
+  const [documentId, setDocumentId] = useState<string | null>(null);
+  const selectedDocumentId = documentId ?? docs[0]?.id;
+  const selectedDocument = docs.find((doc) => doc.id === selectedDocumentId);
   const [numQuestions, setNumQuestions] = useState(5);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1449,13 +1455,21 @@ function GenerateCard({
 
   async function handleGenerate(e: FormEvent) {
     e.preventDefault();
+    if (!selectedDocument || !title.trim() || generating) return;
     setGenerating(true);
     setError(null);
     setSuccess(null);
     try {
       await apiFetch("/quizzes/generate", {
         method: "POST",
-        body: { class_id: activeClass.id, title: title.trim(), unit, chapter, num_questions: numQuestions },
+        body: {
+          class_id: activeClass.id,
+          document_id: selectedDocument.id,
+          title: title.trim(),
+          unit: selectedDocument.unit ?? 1,
+          chapter: selectedDocument.chapter ?? 1,
+          num_questions: numQuestions,
+        },
       });
       setSuccess(`“${title.trim()}” is ready for review.`);
       setTitle("");
@@ -1467,46 +1481,24 @@ function GenerateCard({
     }
   }
 
-  const chapterOptions = Array.from(new Map(docs.filter((d) => d.chapter != null).map((d) => [`${d.unit}-${d.chapter}`, d])).values());
-
   return (
     <Card className="lg:sticky lg:top-20">
       <CardHeader icon={<Sparkles className="h-4 w-4" />} title="Generate a quiz" description="Questions are drafted from one chapter of your material." />
-      {!hasContent && (
+      {docs.length === 0 && (
         <Alert tone="warning" className="mb-4" action={<Link href={`/upload?class_id=${activeClass.id}`} className="text-sm font-medium underline">Upload a chapter</Link>}>
-          This class has no indexed documents yet, so there&apos;s nothing to generate from.
+          Quiz generation needs an indexed document with any curriculum review completed. Check upload progress or review pending material in Curriculum.
         </Alert>
       )}
       <form onSubmit={handleGenerate} className="flex flex-col gap-3">
         <Input label="Quiz title" value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="e.g. Unit 2: Scheduling check-in" />
-        <div className="grid grid-cols-3 gap-2">
-          <Input label="Unit" type="number" min={1} value={unit} onChange={(e) => setUnit(Number(e.target.value))} />
-          <Input label="Chapter" type="number" min={1} value={chapter} onChange={(e) => setChapter(Number(e.target.value))} />
-          <Input label="Questions" type="number" min={1} max={20} value={numQuestions} onChange={(e) => setNumQuestions(Number(e.target.value))} />
-        </div>
-        {chapterOptions.length > 0 && (
-          <div className="flex flex-wrap gap-1.5" aria-label="Uploaded chapters">
-            {chapterOptions.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => {
-                  setUnit(d.unit ?? 1);
-                  setChapter(d.chapter ?? 1);
-                }}
-                className={cn(
-                  "rounded-full border px-3 py-1 font-mono text-[11px] uppercase tracking-[0.04em] transition-colors",
-                  d.unit === unit && d.chapter === chapter ? "border-accent-red bg-accent-red text-on-accent" : "border-control-line bg-surface text-ink hover:border-ink"
-                )}
-              >
-                U{d.unit} · Ch {d.chapter}
-              </button>
-            ))}
-          </div>
-        )}
+        <Select label="Source document" value={selectedDocument?.id ?? ""} onChange={(e) => setDocumentId(e.target.value)} disabled={docs.length === 0}>
+          {!selectedDocument && <option value="">Select a ready document</option>}
+          {docs.map((doc) => <option key={doc.id} value={doc.id}>{doc.title} (Unit {doc.unit ?? "–"}, Ch {doc.chapter ?? "–"})</option>)}
+        </Select>
+        <Input label="Questions" type="number" min={1} max={20} value={numQuestions} onChange={(e) => setNumQuestions(Number(e.target.value))} />
         {error && <Alert tone="danger">{error}</Alert>}
         {success && <Alert tone="success">{success}</Alert>}
-        <Button type="submit" loading={generating} disabled={!hasContent || !title.trim()}>
+        <Button type="submit" loading={generating} disabled={!selectedDocument || !title.trim()}>
           {generating ? "Generating…" : "Generate quiz"}
         </Button>
         {generating && <p className="text-xs text-tertiary">This uses the AI model and can take up to a minute.</p>}

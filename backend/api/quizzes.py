@@ -1,7 +1,9 @@
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta
+from time import perf_counter
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
@@ -17,6 +19,7 @@ from backend.core.time_utils import capture_client_timezone
 from backend.core.tracking_constants import DUPLICATE_SUBMISSION_WINDOW_SECONDS
 from backend.models import schemas
 from backend.models.db import (
+    DocumentStatus,
     QuestionReport,
     Quiz,
     QuizAttempt,
@@ -31,6 +34,7 @@ from backend.models.db import (
 from backend.services import coverage_service, evidence_service, progress_service, quiz_service
 
 router = APIRouter(prefix="/quizzes", tags=["quizzes"])
+logger = logging.getLogger(__name__)
 
 DbDep = Annotated[Session, Depends(get_db)]
 GenerateRateLimit = Depends(rate_limit("quiz-generate", max_requests=6, window_seconds=600))
@@ -231,21 +235,26 @@ async def generate_quiz(
     _educator: Annotated[None, RequireEducator],
 ):
     class_row = access.owned_class(db, payload.class_id, current_user)
+    unit, chapter = payload.unit, payload.chapter
     if payload.document_id:
         doc = access.owned_document(db, payload.document_id, current_user)
         if doc.class_id != class_row.id:
             raise HTTPException(status_code=400, detail="That document belongs to a different class.")
+        if doc.status != DocumentStatus.ready or not doc.is_indexed or not doc.chunk_count:
+            raise HTTPException(status_code=409, detail="This document must finish indexing and review before quiz generation.")
+        unit, chapter = doc.unit or unit, doc.chapter or chapter
 
     from backend.main import app
 
     embedding_model = getattr(app.state, "embedding_model", None)
+    started_at = perf_counter()
     try:
         quiz = await quiz_service.generate_quiz(
             db=db,
             class_id=str(class_row.id),
             document_id=str(payload.document_id) if payload.document_id else None,
-            unit=payload.unit,
-            chapter=payload.chapter,
+            unit=unit,
+            chapter=chapter,
             title=payload.title,
             created_by_id=current_user.id,
             embedding_model=embedding_model,
@@ -253,6 +262,8 @@ async def generate_quiz(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        logger.info("Quiz generation duration class=%s seconds=%.2f", class_row.id, perf_counter() - started_at)
 
     return {
         "quiz_id": str(quiz.id),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime, timedelta
+from time import perf_counter
 from typing import Any
 
 from sqlalchemy import text
@@ -130,6 +131,7 @@ def drain_once(session_factory, embedding_model: Any) -> bool:
         job_id = str(job.id)
         document_id = str(job.document_id)
         attempt = job.attempts
+        initial_queue_seconds = (job.claimed_at - job.created_at).total_seconds() if attempt == 1 else None
     finally:
         db.close()
 
@@ -137,6 +139,7 @@ def drain_once(session_factory, embedding_model: Any) -> bool:
     stop = threading.Event()
     heartbeat = threading.Thread(target=_renew_claim, args=(session_factory, job_id, attempt, stop), daemon=True)
     heartbeat.start()
+    started_at = perf_counter()
     try:
         result = process_job(
             work_db, document_id=document_id, embedding_model=embedding_model,
@@ -164,6 +167,10 @@ def drain_once(session_factory, embedding_model: Any) -> bool:
         except ClaimLost:
             work_db.rollback()
     finally:
+        logger.info(
+            "Ingestion duration job=%s attempt=%d initial_queue_seconds=%s processing_seconds=%.2f",
+            job_id, attempt, initial_queue_seconds, perf_counter() - started_at,
+        )
         stop.set()
         work_db.close()
     return True

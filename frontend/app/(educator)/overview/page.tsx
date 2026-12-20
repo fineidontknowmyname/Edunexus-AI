@@ -15,8 +15,8 @@ import { useClasses } from "../../lib/hooks/useClasses";
 import { firstName, formatRelative, percent, plural } from "../../lib/format";
 import type { AtRiskStudent, ClassInsightsResponse, ClassRow, DocumentRow, PendingQuiz } from "../../lib/types";
 import { Select } from "../../components/ui/Input";
-import { ButtonLink } from "../../components/ui/Button";
-import { EmptyState, ErrorState, PageSkeleton, Skeleton } from "../../components/ui/Feedback";
+import { Button, ButtonLink } from "../../components/ui/Button";
+import { Alert, EmptyState, ErrorState, PageSkeleton, Skeleton } from "../../components/ui/Feedback";
 import { PageContainer } from "../../components/ui/PageHeader";
 import { KpiStrip, KpiCell, FocusRow } from "../../components/ui/Stat";
 import { Avatar } from "../../components/layout/UserMenu";
@@ -27,9 +27,9 @@ import { EducatorModerationQueue } from "../../components/resources/EducatorMode
 
 interface ClassSummary {
   cls: ClassRow;
-  documents: DocumentRow[];
-  pending: PendingQuiz[];
-  atRisk: AtRiskStudent[];
+  documents: DocumentRow[] | null;
+  pending: PendingQuiz[] | null;
+  atRisk: AtRiskStudent[] | null;
   insights: ClassInsightsResponse | null;
 }
 
@@ -37,9 +37,9 @@ async function loadSummaries(classes: ClassRow[]): Promise<ClassSummary[]> {
   return Promise.all(
     classes.map(async (cls) => {
       const [documents, pending, atRisk, insights] = await Promise.all([
-        apiFetch<DocumentRow[]>(`/documents/?class_id=${cls.id}`).catch(() => [] as DocumentRow[]),
-        apiFetch<PendingQuiz[]>(`/quizzes/pending?class_id=${cls.id}`).catch(() => [] as PendingQuiz[]),
-        apiFetch<AtRiskStudent[]>(`/insights/students/at-risk?class_id=${cls.id}`).catch(() => [] as AtRiskStudent[]),
+        apiFetch<DocumentRow[]>(`/documents/?class_id=${cls.id}`).catch(() => null),
+        apiFetch<PendingQuiz[]>(`/quizzes/pending?class_id=${cls.id}`).catch(() => null),
+        apiFetch<AtRiskStudent[]>(`/insights/students/at-risk?class_id=${cls.id}`).catch(() => null),
         apiFetch<ClassInsightsResponse>(`/insights/class/${cls.id}`).catch(() => null),
       ]);
       return { cls, documents, pending, atRisk, insights };
@@ -110,19 +110,23 @@ export default function OverviewPage() {
   }
 
   const data = summaries.data;
-  const pendingQuizzes = data?.flatMap((s) => s.pending.map((q) => ({ quiz: q, cls: s.cls }))) ?? [];
+  const missingDocuments = data?.some((s) => s.documents === null);
+  const missingQuizzes = data?.some((s) => s.pending === null);
+  const missingAtRisk = data?.some((s) => s.atRisk === null);
+  const missingInsights = data?.some((s) => s.insights === null);
+  const pendingQuizzes = data?.flatMap((s) => (s.pending ?? []).map((q) => ({ quiz: q, cls: s.cls }))) ?? [];
   const pendingQuestions = pendingQuizzes.reduce(
     (n, { quiz }) => n + quiz.questions.filter((q) => q.status === "pending_review").length,
     0
   );
-  const atRisk = data?.flatMap((s) => s.atRisk.map((st) => ({ student: st, cls: s.cls }))) ?? [];
+  const atRisk = data?.flatMap((s) => (s.atRisk ?? []).map((st) => ({ student: st, cls: s.cls }))) ?? [];
   atRisk.sort((a, b) => b.student.weak_topics_in_scope.length - a.student.weak_topics_in_scope.length);
   const uniqueAtRisk = new Set(atRisk.map((a) => a.student.student_id)).size;
-  const recentDocs = (data?.flatMap((s) => s.documents.map((d) => ({ doc: d, cls: s.cls }))) ?? [])
+  const recentDocs = (data?.flatMap((s) => (s.documents ?? []).map((d) => ({ doc: d, cls: s.cls }))) ?? [])
     .sort((a, b) => b.doc.created_at.localeCompare(a.doc.created_at))
     .slice(0, 5);
-  const totalDocs = data?.reduce((n, s) => n + s.documents.length, 0) ?? 0;
-  const processing = data?.reduce((n, s) => n + s.documents.filter((d) => d.status === "processing" || d.status === "pending").length, 0) ?? 0;
+  const totalDocs = data?.reduce((n, s) => n + (s.documents?.length ?? 0), 0) ?? 0;
+  const processing = data?.reduce((n, s) => n + (s.documents?.filter((d) => d.ingestion_status === "processing" || d.ingestion_status === "queued").length ?? 0), 0) ?? 0;
 
   return (
     <PageContainer width="wide">
@@ -152,8 +156,13 @@ export default function OverviewPage() {
       </div>
 
       {summaries.error && <ErrorState message={summaries.error} onRetry={summaries.reload} />}
+      {(missingDocuments || missingQuizzes || missingAtRisk || missingInsights) && (
+        <Alert tone="warning" className="mb-5" action={
+          <Button size="sm" variant="outline" loading={summaries.loading} onClick={summaries.reload}>Retry overview</Button>
+        }>Some class data could not be loaded.</Alert>
+      )}
 
-      {!data ? (
+      {summaries.error ? null : !data ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 border-b border-line pb-6 gap-4" aria-hidden>
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-24 rounded-[2px]" />
@@ -165,24 +174,24 @@ export default function OverviewPage() {
           <KpiCell
             label="Active Classes"
             value={String(classes.data.length).padStart(2, "0")}
-            caption={`${plural(totalDocs, "document")} indexed`}
+            caption={missingDocuments ? "Document count unavailable" : plural(totalDocs, "document")}
           />
           <KpiCell
             label="Awaiting Review"
-            value={String(pendingQuestions).padStart(2, "0")}
-            caption={`${plural(pendingQuizzes.length, "quiz", "quizzes")} pending`}
+            value={missingQuizzes ? "–" : String(pendingQuestions).padStart(2, "0")}
+            caption={missingQuizzes ? "Review data incomplete" : `${plural(pendingQuizzes.length, "quiz", "quizzes")} pending`}
             tone={pendingQuestions > 0 ? "red" : undefined}
           />
           <KpiCell
             label="Need Attention"
-            value={String(uniqueAtRisk).padStart(2, "0")}
-            caption="At-risk learners"
+            value={missingAtRisk ? "–" : String(uniqueAtRisk).padStart(2, "0")}
+            caption={missingAtRisk ? "Learner data incomplete" : "At-risk learners"}
             tone={uniqueAtRisk > 0 ? "red" : undefined}
           />
           <KpiCell
             label="Processing Queue"
-            value={String(processing).padStart(2, "0")}
-            caption={processing > 0 ? "Indexing chapters" : "All materials ready"}
+            value={missingDocuments ? "–" : String(processing).padStart(2, "0")}
+            caption={missingDocuments ? "Upload data incomplete" : processing > 0 ? "Indexing chapters" : "No active uploads"}
           />
         </KpiStrip>
       )}
@@ -213,7 +222,7 @@ export default function OverviewPage() {
                       description={[
                         cls.subject,
                         cls.semester ? `Semester ${cls.semester}` : null,
-                        s ? `${plural(s.documents.length, "doc")}` : null,
+                        s?.documents ? plural(s.documents.length, "doc") : null,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -255,11 +264,13 @@ export default function OverviewPage() {
               AI-generated assessments
             </h3>
 
-            {!data ? (
+            {summaries.error ? <p className="text-sm text-muted">Quiz review data is unavailable.</p> : !data ? (
               <div className="space-y-3 mt-4">
                 <Skeleton className="h-12 w-full" />
                 <Skeleton className="h-12 w-full" />
               </div>
+            ) : pendingQuizzes.length === 0 && missingQuizzes ? (
+              <p className="text-sm text-muted">The quiz review queue could not be confirmed.</p>
             ) : pendingQuizzes.length === 0 ? (
               <EmptyState compact bracket="REVIEWS" title="You're all caught up" description="Generate a quiz from your uploaded curriculum chapters when ready." />
             ) : (
@@ -300,11 +311,13 @@ export default function OverviewPage() {
               Students to review
             </h3>
 
-            {!data ? (
+            {summaries.error ? <p className="text-sm text-muted">Learner support data is unavailable.</p> : !data ? (
               <div className="space-y-3">
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
               </div>
+            ) : atRisk.length === 0 && missingAtRisk ? (
+              <p className="text-sm text-muted">Learner support status could not be confirmed.</p>
             ) : atRisk.length === 0 ? (
               <EmptyState compact bracket="INTERVENTIONS" title="No students flagged" description="All learners are currently tracking above readiness thresholds." />
             ) : (
@@ -347,11 +360,13 @@ export default function OverviewPage() {
               Materials indexed
             </h3>
 
-            {!data ? (
+            {summaries.error ? <p className="text-sm text-muted">Upload data is unavailable.</p> : !data ? (
               <div className="space-y-3">
                 <Skeleton className="h-8 w-full" />
                 <Skeleton className="h-8 w-full" />
               </div>
+            ) : recentDocs.length === 0 && missingDocuments ? (
+              <p className="text-sm text-muted">Recent uploads could not be confirmed.</p>
             ) : recentDocs.length === 0 ? (
               <EmptyState
                 compact

@@ -87,6 +87,9 @@ export interface DocumentRow {
   chapter: number | null;
   chapter_name: string | null;
   status: DocumentStatus;
+  ingestion_status: "queued" | "processing" | "done" | "failed" | null;
+  retry_job_id: string | null;
+  quiz_ready: boolean;
   chunk_count: number;
   created_at: string;
 }
@@ -100,7 +103,8 @@ export interface ClassContextResponse {
 
 export interface UploadJobResponse {
   document_id: string;
-  job_id: string;
+  job_id?: string;
+  duplicate?: boolean;
   status: string;
 }
 

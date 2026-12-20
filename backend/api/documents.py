@@ -275,8 +275,18 @@ def list_documents(
     _educator: Annotated[None, RequireEducator],
 ):
     class_row = access.owned_class(db, class_id, current_user)
+    latest_job_id = (
+        db.query(IngestionJob.id)
+        .filter(IngestionJob.document_id == Document.id)
+        .order_by(IngestionJob.created_at.desc(), IngestionJob.id.desc())
+        .limit(1)
+        .correlate(Document)
+        .scalar_subquery()
+    )
+    original_saved = db.query(DocumentFile.document_id).filter(DocumentFile.document_id == Document.id).exists()
     docs = (
-        db.query(Document)
+        db.query(Document, IngestionJob, original_saved)
+        .outerjoin(IngestionJob, IngestionJob.id == latest_job_id)
         .filter(Document.class_id == class_row.id, Document.deleted == False)  # noqa: E712
         .order_by(Document.created_at.desc())
         .all()
@@ -292,6 +302,13 @@ def list_documents(
             "chapter": doc.chapter,
             "chapter_name": doc.chapter_name,
             "status": doc.status.value,
+            "ingestion_status": job.status.value if job else None,
+            "retry_job_id": (
+                str(job.id)
+                if job and job.status == IngestionJobStatus.failed and not doc.is_indexed and has_original
+                else None
+            ),
+            "quiz_ready": doc.status == DocumentStatus.ready and doc.is_indexed and (doc.chunk_count or 0) > 0,
             "chunk_count": doc.chunk_count,
             "file_hash_sha256": None if _legacy_partial_scan(doc) else doc.file_hash_sha256,
             "mime_type": doc.mime_type,
@@ -300,7 +317,7 @@ def list_documents(
             "processing_metadata": {**(doc.processing_metadata or {}), "legacy_partial_scan": _legacy_partial_scan(doc)},
             "created_at": doc.created_at.isoformat(),
         }
-        for doc in docs
+        for doc, job, has_original in docs
     ]
 
 
