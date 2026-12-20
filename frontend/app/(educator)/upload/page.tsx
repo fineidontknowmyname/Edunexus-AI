@@ -17,6 +17,7 @@ import { ConfirmDialog } from "../../components/ui/Modal";
 import { PageContainer, PageHeader } from "../../components/ui/PageHeader";
 import { ClassPicker } from "../../components/layout/ClassPicker";
 import { DocumentStatusBadge } from "../../components/educator/DocumentStatusBadge";
+import { CurriculumReviewDialog } from "../../components/educator/CurriculumReviewDialog";
 import { SyllabusChecklist } from "../../components/progress/SyllabusChecklist";
 import { cn } from "../../lib/cn";
 
@@ -145,6 +146,7 @@ function ClassMaterials({
 }) {
   const documents = useApi<DocumentRow[]>(`/documents/?class_id=${activeClass.id}`);
   const [pendingDelete, setPendingDelete] = useState<DocumentRow | null>(null);
+  const [reviewing, setReviewing] = useState<DocumentRow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const reloadDocs = documents.reload;
@@ -231,6 +233,9 @@ function ClassMaterials({
                       <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-muted">{doc.chunk_count}</td>
                       <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-muted">{formatRelative(doc.created_at)}</td>
                       <td className="px-6 py-3 text-right">
+                        {doc.status === "review_required" && (
+                          <Button variant="outline" size="sm" className="mr-2" onClick={() => setReviewing(doc)}>Review curriculum</Button>
+                        )}
                         <Button variant="ghost" size="icon" aria-label={`Delete ${doc.title}`} onClick={() => setPendingDelete(doc)}>
                           <Trash2 className="h-4 w-4" aria-hidden />
                         </Button>
@@ -249,6 +254,9 @@ function ClassMaterials({
                       Unit {doc.unit ?? "—"} · Ch {doc.chapter ?? "—"} · {doc.chunk_count} chunks
                     </p>
                     <div className="mt-1.5"><DocumentStatusBadge status={doc.status} /></div>
+                    {doc.status === "review_required" && (
+                      <Button variant="outline" size="sm" className="mt-2" onClick={() => setReviewing(doc)}>Review curriculum</Button>
+                    )}
                   </div>
                   <Button variant="ghost" size="icon" aria-label={`Delete ${doc.title}`} onClick={() => setPendingDelete(doc)}>
                     <Trash2 className="h-4 w-4" aria-hidden />
@@ -260,6 +268,13 @@ function ClassMaterials({
         )}
       </Card>
 
+      {reviewing && (
+        <CurriculumReviewDialog key={reviewing.id} document={reviewing} onClose={() => setReviewing(null)} onReviewed={(status) => {
+          documents.mutate((rows) => rows?.map((row) => row.id === reviewing.id ? { ...row, status } : row) ?? null);
+          documents.reload();
+          if (status === "ready") setReviewing(null);
+        }} />
+      )}
       <ConfirmDialog
         open={pendingDelete !== null}
         title="Delete this document?"

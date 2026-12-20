@@ -432,14 +432,25 @@ def get_document_curriculum(db: Session, document_id: str | UUID) -> dict[str, A
     }
 
 
+def _complete_document_review(db: Session, doc: Document) -> int:
+    db.flush()
+    remaining_pending = db.query(PrerequisiteMap).filter(
+        PrerequisiteMap.source_document_id == doc.id,
+        PrerequisiteMap.review_status == ReviewStatus.pending_review.value,
+    ).count()
+    if remaining_pending == 0 and doc.status == DocumentStatus.review_required:
+        doc.status = DocumentStatus.ready
+    return remaining_pending
+
+
 def approve_curriculum(
     db: Session,
     document_id: str | UUID,
     topic_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Faculty review approval: marks topics as canonical and approved, transitions document to ready."""
-    doc = db.get(Document, document_id)
-    if doc is None:
+    doc = db.get(Document, document_id, populate_existing=True, with_for_update=True)
+    if doc is None or doc.deleted:
         raise ValueError(f"Document '{document_id}' not found.")
 
     query = db.query(PrerequisiteMap).filter(PrerequisiteMap.source_document_id == doc.id)
@@ -462,20 +473,7 @@ def approve_curriculum(
             {"review_status": ReviewStatus.approved.value}
         )
 
-    db.flush()
-
-    # If all items are approved, mark document status as ready
-    remaining_pending = (
-        db.query(PrerequisiteMap)
-        .filter(
-            PrerequisiteMap.source_document_id == doc.id,
-            PrerequisiteMap.review_status == ReviewStatus.pending_review.value,
-        )
-        .count()
-    )
-
-    if remaining_pending == 0:
-        doc.status = DocumentStatus.ready
+    remaining_pending = _complete_document_review(db, doc)
 
     db.commit()
     return {
@@ -492,8 +490,8 @@ def reject_curriculum(
     topic_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Faculty review rejection: marks candidate topics and subtopics as rejected."""
-    doc = db.get(Document, document_id)
-    if doc is None:
+    doc = db.get(Document, document_id, populate_existing=True, with_for_update=True)
+    if doc is None or doc.deleted:
         raise ValueError(f"Document '{document_id}' not found.")
 
     query = db.query(PrerequisiteMap).filter(PrerequisiteMap.source_document_id == doc.id)
@@ -515,8 +513,11 @@ def reject_curriculum(
             {"review_status": ReviewStatus.rejected.value}
         )
 
+    remaining_pending = _complete_document_review(db, doc)
     db.commit()
     return {
         "document_id": str(doc.id),
         "rejected_topics_count": rejected_count,
+        "remaining_pending": remaining_pending,
+        "document_status": doc.status.value,
     }
