@@ -168,10 +168,8 @@ def validate_chunk_grounding(
     q_tokens = _tokenize_meaningful(q_text)
 
     topic_tokens = _tokenize_meaningful(canonical_topic)
-    topic_in_q = bool(topic_tokens & q_tokens)
-    topic_in_chunk = bool(topic_tokens & chunk_tokens)
-
-    if not topic_in_q and not topic_in_chunk:
+    phrase = r"(?<!\w)" + re.escape(canonical_topic.strip()) + r"(?!\w)"
+    if not topic_tokens & (q_tokens | chunk_tokens) and not re.search(phrase, f"{q_text} {chunk_text}", re.IGNORECASE):
         return False, f"Question has no lexical connection to target topic '{canonical_topic}'."
 
     correct_ans = q_data.get("correct_answer")
@@ -998,6 +996,10 @@ async def generate_quiz(
     created_by_id: str,
     embedding_model: Any,
     num_questions: int = 10,
+    topic: str | None = None,
+    objective_id: uuid.UUID | None = None,
+    difficulty: QuestionDifficulty | None = None,
+    purpose: str | None = None,
 ) -> Quiz:
     logger.info("Starting standard quiz generation: class=%s unit=%d chapter=%d n=%d", class_id, unit, chapter, num_questions)
 
@@ -1011,13 +1013,45 @@ async def generate_quiz(
             f"Class '{class_id}' has no subject set. Assign a subject to the class before generating quizzes."
         )
 
-    from backend.pipeline.embedder import embed_single
+    topic_name = topic.strip() if topic else None
+    topic_row = None
+    if topic_name and class_row.subject_id:
+        topic_row = (
+            db.query(PrerequisiteMap)
+            .filter(
+                PrerequisiteMap.subject_id == class_row.subject_id,
+                PrerequisiteMap.is_canonical.is_(True),
+                func.lower(PrerequisiteMap.topic) == topic_name.lower(),
+            )
+            .order_by(PrerequisiteMap.id)
+            .first()
+        )
+        if topic_row:
+            topic_name = topic_row.topic
+    objective = db.get(LearningObjective, objective_id) if objective_id else None
+    if objective_id and (
+        objective is None or topic_row is None or objective.topic_id != topic_row.id or objective.review_status != "approved"
+    ):
+        raise ValueError("Choose an approved learning objective for the selected class topic.")
 
-    seed_vector = embed_single(f"{subject or 'curriculum'} chapter {chapter}", model=embedding_model)
-    chunks_with_sim = rag_service.retrieve_chunks(
-        db, subject, seed_vector, top_k=12, chapter_scope=None if document_id else [chapter],
-        subject_id=subject_id, class_id=class_id, document_id=document_id, ready_only=True,
-    )
+    if topic_name:
+        chunks_with_sim = get_topic_grounding(
+            db, class_row.id, subject, subject_id, topic_name, topic_row, embedding_model,
+            top_k=12, document_id=document_id, objective_statement=objective.statement if objective else None,
+        ).chunks
+        if not chunks_with_sim:
+            raise ValueError(f"No ready material supports '{topic_name}' in the selected sources.")
+        if document_id is None:
+            source = chunks_with_sim[0][0]
+            unit, chapter = source.unit or unit, source.chapter or chapter
+    else:
+        from backend.pipeline.embedder import embed_single
+
+        seed_vector = embed_single(f"{subject or 'curriculum'} chapter {chapter}", model=embedding_model)
+        chunks_with_sim = rag_service.retrieve_chunks(
+            db, subject, seed_vector, top_k=12, chapter_scope=None if document_id else [chapter],
+            subject_id=subject_id, class_id=class_id, document_id=document_id, ready_only=True,
+        )
 
     if not chunks_with_sim:
         raise ValueError(f"No curriculum content found for subject={subject} chapter={chapter} — upload a document first.")
@@ -1068,6 +1102,20 @@ async def generate_quiz(
         content=content,
         avoid_block=avoid_block,
     )
+    purpose_instruction = {
+        "check_understanding": "Check students' understanding of key concepts and reasoning.",
+        "reteach": "Target common misunderstandings and distinguish correct reasoning from plausible errors.",
+        "exam_review": "Emphasize applying and comparing the concepts in assessment-style questions.",
+    }.get(purpose)
+    focus = [
+        f"Every question must assess this topic: {topic_name}." if topic_name else None,
+        f"Focus on this learning objective: {objective.statement}" if objective else None,
+        f"Use '{difficulty.value}' as the difficulty of every question." if difficulty else None,
+        purpose_instruction,
+    ]
+    focus_instructions = " ".join(instruction for instruction in focus if instruction)
+    if focus_instructions:
+        prompt = f"{focus_instructions}\n\n{prompt}"
 
     provider, model_idx = rag_service.get_llm_provider("assessment_draft")
     logger.info("Calling LLM for standard quiz (%d requested candidates)...", request_candidates_count)
@@ -1121,6 +1169,12 @@ async def generate_quiz(
             if reason not in distinct_reasons:
                 distinct_reasons.append(reason)
             continue
+        if difficulty and validated["difficulty"] != difficulty.value:
+            reason = "Difficulty did not match the request"
+            rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
+            if reason not in distinct_reasons:
+                distinct_reasons.append(reason)
+            continue
 
         # 2. Duplicate check against existing payloads + accepted ones
         is_dup, dup_reason = is_near_duplicate_question(validated, existing_payloads + accepted_payloads)
@@ -1144,12 +1198,15 @@ async def generate_quiz(
             )
 
         # 4. Resolve topic
-        topic_name, topic_id = resolve_question_topic(
-            db, subject_id, subject, assigned_chunk, validated["question_text"], embedding_model
-        )
+        if topic_name:
+            detected_topic, topic_id = topic_name, topic_row.id if topic_row else None
+        else:
+            detected_topic, topic_id = resolve_question_topic(
+                db, subject_id, subject, assigned_chunk, validated["question_text"], embedding_model
+            )
 
         # 5. Chunk grounding validation
-        grounding_topic = topic_name or (assigned_chunk.topic if assigned_chunk else None) or subject or "Curriculum"
+        grounding_topic = detected_topic or (assigned_chunk.topic if assigned_chunk else None) or subject or "Curriculum"
         is_grounded, ground_reason = validate_chunk_grounding(validated, assigned_chunk, grounding_topic)
         if not is_grounded:
             reason = f"Grounding: {ground_reason}"
@@ -1164,7 +1221,7 @@ async def generate_quiz(
         )
         validated["chunk_index"] = item.get("chunk_index")
 
-        accepted_pairs.append((validated, assigned_chunk, bloom_level, topic_name, topic_id))
+        accepted_pairs.append((validated, assigned_chunk, bloom_level, detected_topic, topic_id))
         accepted_payloads.append(validated)
         if len(accepted_pairs) >= num_questions:
             break
@@ -1198,10 +1255,10 @@ async def generate_quiz(
 
         for idx, (q_data, chunk, bloom, t_name, t_id) in enumerate(accepted_pairs, start=1):
             subtopic_id = None
-            objective_id = None
+            matched_objective_id = None
             effective_bloom = bloom
             if t_id:
-                subtopic_id, objective_id, obj_bloom = match_objective_and_subtopic(
+                subtopic_id, matched_objective_id, obj_bloom = match_objective_and_subtopic(
                     db, t_id, q_data["question_text"], q_data.get("explanation")
                 )
                 if not effective_bloom and obj_bloom:
@@ -1227,6 +1284,10 @@ async def generate_quiz(
                 },
                 "batch_requested": num_questions,
                 "batch_rejected": total_rejected,
+                "requested_topic": topic_name,
+                "requested_objective_id": str(objective.id) if objective else None,
+                "requested_difficulty": difficulty.value if difficulty else None,
+                "purpose": purpose,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }
 
@@ -1258,7 +1319,7 @@ async def generate_quiz(
                     question_id=q_row.id,
                     topic_id=t_id,
                     subtopic_id=subtopic_id,
-                    objective_id=objective_id,
+                    objective_id=matched_objective_id,
                     bloom_level=effective_bloom,
                     weight=1.0,
                 )

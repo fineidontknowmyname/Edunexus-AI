@@ -20,6 +20,8 @@ from backend.core.tracking_constants import DUPLICATE_SUBMISSION_WINDOW_SECONDS
 from backend.models import schemas
 from backend.models.db import (
     DocumentStatus,
+    LearningObjective,
+    PrerequisiteMap,
     QuestionReport,
     Quiz,
     QuizAttempt,
@@ -227,6 +229,29 @@ def list_quizzes_faculty(
     ]
 
 
+@router.get("/generation-options")
+def generation_options(class_id: str, db: DbDep, current_user: CurrentUser, _educator: Annotated[None, RequireEducator]):
+    class_row = access.owned_class(db, class_id, current_user)
+    if class_row.subject_id is None:
+        return {"topics": []}
+    topics = (
+        db.query(PrerequisiteMap)
+        .filter(PrerequisiteMap.subject_id == class_row.subject_id, PrerequisiteMap.is_canonical.is_(True))
+        .order_by(PrerequisiteMap.order_index, PrerequisiteMap.topic)
+        .all()
+    )
+    objectives = (
+        db.query(LearningObjective)
+        .filter(LearningObjective.topic_id.in_([topic.id for topic in topics]), LearningObjective.review_status == "approved")
+        .order_by(LearningObjective.order_index, LearningObjective.id)
+        .all()
+    )
+    by_topic = {}
+    for objective in objectives:
+        by_topic.setdefault(objective.topic_id, []).append({"id": str(objective.id), "statement": objective.statement})
+    return {"topics": [{"topic": topic.topic, "objectives": by_topic.get(topic.id, [])} for topic in topics]}
+
+
 @router.post("/generate", status_code=201, dependencies=[GenerateRateLimit])
 async def generate_quiz(
     payload: schemas.QuizGenerateRequest,
@@ -259,6 +284,10 @@ async def generate_quiz(
             created_by_id=current_user.id,
             embedding_model=embedding_model,
             num_questions=payload.num_questions,
+            topic=payload.topic,
+            objective_id=payload.objective_id,
+            difficulty=payload.difficulty,
+            purpose=payload.purpose,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

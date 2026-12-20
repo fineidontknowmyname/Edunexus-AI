@@ -165,6 +165,8 @@ def get_topic_grounding(
     topic_row: PrerequisiteMap | None,
     embedding_model: Any,
     top_k: int = 6,
+    document_id: str | None = None,
+    objective_statement: str | None = None,
 ) -> TopicGrounding:
     """Return ranked, deduplicated relevant chunks from ready documents in this class."""
     if (
@@ -183,6 +185,8 @@ def get_topic_grounding(
         getattr(item, "statement", getattr(item, "objective", ""))
         for item in (topic_row.learning_objectives or [])
     ] if topic_row else []
+    if objective_statement:
+        objectives = [objective_statement]
     if topic_row and topic_row.description:
         objectives.append(topic_row.description)
     unit = topic_row.unit if topic_row else None
@@ -197,6 +201,8 @@ def get_topic_grounding(
             Document.status == DocumentStatus.ready,
         )
     )
+    if document_id is not None:
+        base_query = base_query.filter(Document.id == uuid.UUID(document_id))
 
     anchor_parts = [canonical_topic]
     if subject:
@@ -245,6 +251,7 @@ def get_topic_grounding(
                 query_vector,
                 top_k=max(top_k * 8, 48),
                 class_id=str(class_id),
+                document_id=document_id,
             ):
                 if similarity >= 0.20 and chunk.document.status == DocumentStatus.ready:
                     candidates[chunk.id] = chunk

@@ -27,7 +27,7 @@ import type {
 } from "../../lib/types";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
-import { Button } from "../../components/ui/Button";
+import { Button, ButtonLink } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { Alert, EmptyState, ErrorState, PageSkeleton, SkeletonCard, SkeletonText } from "../../components/ui/Feedback";
 import { PageContainer, PageHeader } from "../../components/ui/PageHeader";
@@ -99,6 +99,15 @@ interface InsightsBundle {
   flags: FlaggedMessage[];
 }
 
+function FollowUpQuizLink({ classId, topic }: { classId: string; topic: string }) {
+  const params = new URLSearchParams({ class_id: classId, topic });
+  return (
+    <ButtonLink href={`/quiz-review?${params}`} size="sm" variant="outline">
+      Create follow-up quiz<span className="sr-only"> for {topic}</span>
+    </ButtonLink>
+  );
+}
+
 function MisconceptionReviewQueue({ classId }: { classId: string }) {
   const url = `/insights/class/${classId}/misconception-review`;
   const queue = useApi<Array<{ id: string; topic: string; description: string; source_attempt_id: string | null }>>(url);
@@ -135,6 +144,7 @@ function MisconceptionReviewQueue({ classId }: { classId: string }) {
             <p className="font-semibold">{item.topic}</p>
             <p className="break-words text-sm text-muted">{item.description}</p>
             {item.source_attempt_id && <p className="break-all text-xs text-muted">Source attempt {item.source_attempt_id}</p>}
+            <div className="mt-2"><FollowUpQuizLink classId={classId} topic={item.topic} /></div>
             <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={(event) => resolve(event, item.id)}>
               <Input label="Review rationale" name="rationale" required maxLength={1000} />
               <Button type="submit" disabled={pending !== null} loading={pending === item.id}>Mark resolved</Button>
@@ -229,8 +239,15 @@ function ClassInsights({ activeClass }: { activeClass: ClassRow }) {
                     </span>
                     <div className="col-span-2 flex items-center gap-3 sm:col-span-1">
                       <ProgressBar value={h.average_mastery} label={`${h.topic} class mastery`} className="h-2.5" />
-                      <span className="min-w-[5rem] shrink-0 whitespace-nowrap text-right font-mono text-xs text-muted uppercase tracking-[0.04em]">{plural(h.student_count, "student")}</span>
+                      <span className="shrink-0 text-right text-xs text-muted">
+                        {insights.enrolled_student_count !== undefined
+                          ? `${h.student_count} of ${insights.enrolled_student_count} assessed`
+                          : `${plural(h.student_count, "student")} assessed`}
+                      </span>
                     </div>
+                    {h.average_mastery < 0.7 && (
+                      <div className="col-span-full"><FollowUpQuizLink classId={id} topic={h.topic} /></div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -291,7 +308,10 @@ function ClassInsights({ activeClass }: { activeClass: ClassRow }) {
                       <p className="font-serif text-[16px] text-ink">{m.topic}</p>
                       <p className="text-muted text-xs">{m.description}</p>
                     </div>
-                    <Badge tone="amber">{plural(m.count, "student")}</Badge>
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      <Badge tone="amber">{plural(m.count, "student")}</Badge>
+                      <FollowUpQuizLink classId={id} topic={m.topic} />
+                    </div>
                   </li>
                 ))}
               </ul>

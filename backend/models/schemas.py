@@ -400,6 +400,10 @@ class QuizGenerateRequest(BaseModel):
     unit: int = 1
     chapter: int = 1
     num_questions: int = Field(default=10, ge=1, le=20)
+    topic: str | None = Field(default=None, min_length=1, max_length=500)
+    objective_id: UUID | None = None
+    difficulty: QuestionDifficulty | None = None
+    purpose: Literal["check_understanding", "reteach", "exam_review"] | None = None
 
 
 class TopicQuizRequest(BaseModel):

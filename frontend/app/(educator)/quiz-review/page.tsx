@@ -1,7 +1,8 @@
 "use client";
 
-import { FormEvent, Suspense, useEffect, useState } from "react";
+import { FormEvent, Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Archive,
@@ -66,6 +67,9 @@ export default function QuizReviewPage() {
 function QuizReviewInner() {
   const classes = useClasses();
   const [classId, setClassId] = useClassParam(classes.data);
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const followUpTopic = searchParams.get("class_id") === classId ? searchParams.get("topic")?.trim().slice(0, 500) ?? "" : "";
 
   if (classes.error) {
     return (
@@ -91,7 +95,11 @@ function QuizReviewInner() {
         eyebrow="[ 03 / EVALUATIONS ]"
         title="Quiz Management & Authoring"
         description="Create, review, inspect curriculum coverage, and publish quizzes aligned to your class syllabus."
-        actions={<ClassPicker classes={classes.data} value={classId} onChange={setClassId} />}
+        actions={<ClassPicker classes={classes.data} value={classId} onChange={(id) => {
+          if (id === classId) return;
+          if (searchParams.has("topic")) router.replace(`/quiz-review?class_id=${encodeURIComponent(id)}`, { scroll: false });
+          else setClassId(id);
+        }} />}
       />
       {!activeClass ? (
         <EmptyState
@@ -105,18 +113,19 @@ function QuizReviewInner() {
           }
         />
       ) : (
-        <ClassQuizzes key={activeClass.id} activeClass={activeClass} />
+        <ClassQuizzes key={`${activeClass.id}:${followUpTopic}`} activeClass={activeClass} followUpTopic={followUpTopic} />
       )}
     </PageContainer>
   );
 }
 
-function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
+function ClassQuizzes({ activeClass, followUpTopic }: { activeClass: ClassRow; followUpTopic: string }) {
   const documents = useApi<DocumentRow[]>(`/documents/?class_id=${activeClass.id}`);
   const quizzesQuery = useApi<QuizSummaryFaculty[]>(`/quizzes?class_id=${activeClass.id}`);
   const [filter, setFilter] = useState<"all" | "draft" | "approved" | "archived">("all");
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [coverageQuizId, setCoverageQuizId] = useState<string | null>(null);
+  const [newQuizId, setNewQuizId] = useState<string | null>(null);
 
   const { reload: reloadDocuments } = documents;
   const hasActiveUploads = documents.data?.some((doc) => doc.ingestion_status === "queued" || doc.ingestion_status === "processing");
@@ -134,7 +143,7 @@ function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
     if (filter === "approved") return q.status === "approved";
     if (filter === "archived") return q.status === "archived";
     return true;
-  });
+  }).sort((a, b) => Number(b.id === newQuizId) - Number(a.id === newQuizId));
 
   return (
     <div className="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start">
@@ -142,7 +151,11 @@ function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
         {documents.error ? (
           <ErrorState message={documents.error} onRetry={reloadDocuments} />
         ) : documents.data ? (
-          <GenerateCard activeClass={activeClass} docs={readyDocs} onGenerated={quizzesQuery.reload} />
+          <GenerateCard activeClass={activeClass} docs={readyDocs} followUpTopic={followUpTopic} onGenerated={(id) => {
+            setNewQuizId(id);
+            setFilter("draft");
+            quizzesQuery.reload();
+          }} />
         ) : <SkeletonText lines={3} />}
       </div>
 
@@ -199,6 +212,7 @@ function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
             <FacultyQuizCard
               key={quiz.id}
               summary={quiz}
+              openForReview={quiz.id === newQuizId}
               onUpdated={quizzesQuery.reload}
               onOpenCoverage={() => setCoverageQuizId(quiz.id)}
             />
@@ -234,14 +248,20 @@ function ClassQuizzes({ activeClass }: { activeClass: ClassRow }) {
 
 function FacultyQuizCard({
   summary,
+  openForReview,
   onUpdated,
   onOpenCoverage,
 }: {
   summary: QuizSummaryFaculty;
+  openForReview: boolean;
   onUpdated: () => void;
   onOpenCoverage: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(openForReview);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (openForReview) cardRef.current?.focus();
+  }, [openForReview]);
   const [publishing, setPublishing] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -297,7 +317,7 @@ function FacultyQuizCard({
 
   return (
     <Card padded={false} as="article">
-      <div className="flex flex-col gap-3 border-b border-subtle p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+      <div ref={cardRef} tabIndex={-1} className="flex flex-col gap-3 border-b border-subtle p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3 className="font-semibold text-primary">{summary.title}</h3>
@@ -1435,45 +1455,68 @@ function CoverageAnalysisModal({
   );
 }
 
+interface GenerationTopic {
+  topic: string;
+  objectives: { id: string; statement: string }[];
+}
+
 function GenerateCard({
   activeClass,
   docs,
+  followUpTopic,
   onGenerated,
 }: {
   activeClass: ClassRow;
   docs: DocumentRow[];
-  onGenerated: () => void;
+  followUpTopic: string;
+  onGenerated: (quizId: string) => void;
 }) {
-  const [title, setTitle] = useState("");
+  const options = useApi<{ topics: GenerationTopic[] }>(`/quizzes/generation-options?class_id=${activeClass.id}`);
+  const topics = options.data?.topics ?? [];
+  const [title, setTitle] = useState(followUpTopic ? `Follow-up: ${followUpTopic}`.slice(0, 500) : "");
+  const [topic, setTopic] = useState(followUpTopic);
+  const [objectiveId, setObjectiveId] = useState("");
+  const [difficulty, setDifficulty] = useState<Difficulty | "">("");
+  const [purpose, setPurpose] = useState(followUpTopic ? "reteach" : "");
   const [documentId, setDocumentId] = useState<string | null>(null);
-  const selectedDocumentId = documentId ?? docs[0]?.id;
+  const selectedTopic = topics.find((option) => option.topic.toLowerCase() === topic.toLowerCase());
+  const selectedTopicName = selectedTopic?.topic ?? topic;
+  const objectives = selectedTopic?.objectives ?? [];
+  const selectedDocumentId = documentId ?? (topic ? "" : docs[0]?.id);
   const selectedDocument = docs.find((doc) => doc.id === selectedDocumentId);
   const [numQuestions, setNumQuestions] = useState(5);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const canGenerate = docs.length > 0 && Boolean(selectedDocument || (topic && selectedDocumentId === "")) && Boolean(title.trim());
 
   async function handleGenerate(e: FormEvent) {
     e.preventDefault();
-    if (!selectedDocument || !title.trim() || generating) return;
+    if (!canGenerate || generating) return;
     setGenerating(true);
     setError(null);
     setSuccess(null);
     try {
-      await apiFetch("/quizzes/generate", {
+      const result = await apiFetch<{ quiz_id: string; question_count: number }>("/quizzes/generate", {
         method: "POST",
         body: {
           class_id: activeClass.id,
-          document_id: selectedDocument.id,
+          document_id: selectedDocument?.id,
           title: title.trim(),
-          unit: selectedDocument.unit ?? 1,
-          chapter: selectedDocument.chapter ?? 1,
+          unit: selectedDocument?.unit ?? 1,
+          chapter: selectedDocument?.chapter ?? 1,
           num_questions: numQuestions,
+          topic: selectedTopicName || undefined,
+          objective_id: objectiveId || undefined,
+          difficulty: difficulty || undefined,
+          purpose: purpose || undefined,
         },
       });
-      setSuccess(`“${title.trim()}” is ready for review.`);
+      setSuccess(result.question_count < numQuestions
+        ? `Draft opened with ${result.question_count} of ${numQuestions} requested questions. Review or add questions before publishing.`
+        : `"${title.trim()}" opened for review.`);
       setTitle("");
-      onGenerated();
+      onGenerated(result.quiz_id);
     } catch (err) {
       setError(errorMessage(err, "Generation failed."));
     } finally {
@@ -1483,22 +1526,56 @@ function GenerateCard({
 
   return (
     <Card className="lg:sticky lg:top-20">
-      <CardHeader icon={<Sparkles className="h-4 w-4" />} title="Generate a quiz" description="Questions are drafted from one chapter of your material." />
+      <CardHeader icon={<Sparkles className="h-4 w-4" />} title={followUpTopic ? "Create follow-up quiz" : "Generate a quiz"} description="Draft questions from ready class material, then review them before publishing." />
       {docs.length === 0 && (
         <Alert tone="warning" className="mb-4" action={<Link href={`/upload?class_id=${activeClass.id}`} className="text-sm font-medium underline">Upload a chapter</Link>}>
           Quiz generation needs an indexed document with any curriculum review completed. Check upload progress or review pending material in Curriculum.
         </Alert>
       )}
       <form onSubmit={handleGenerate} className="flex flex-col gap-3">
-        <Input label="Quiz title" value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="e.g. Unit 2: Scheduling check-in" />
+        <Input label="Quiz title" value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={500} placeholder="e.g. Unit 2: Scheduling check-in" />
+        {options.error && (
+          <Alert tone="warning" action={<Button type="button" size="sm" variant="outline" onClick={options.reload}>Retry topics</Button>}>
+            Could not load syllabus topics and objectives.
+          </Alert>
+        )}
+        <Select label="Topic" value={selectedTopicName} onChange={(e) => {
+          setTopic(e.target.value);
+          setObjectiveId("");
+          setDocumentId(null);
+        }}>
+          <option value="">Any topic in the selected document</option>
+          {followUpTopic && !topics.some((option) => option.topic.toLowerCase() === followUpTopic.toLowerCase()) && (
+            <option value={followUpTopic}>{followUpTopic}</option>
+          )}
+          {topics.map((option) => <option key={option.topic} value={option.topic}>{option.topic}</option>)}
+        </Select>
+        {objectives.length > 0 && (
+          <Select label="Learning objective" value={objectiveId} onChange={(e) => setObjectiveId(e.target.value)}>
+            <option value="">Any objective for this topic</option>
+            {objectives.map((objective) => <option key={objective.id} value={objective.id}>{objective.statement}</option>)}
+          </Select>
+        )}
         <Select label="Source document" value={selectedDocument?.id ?? ""} onChange={(e) => setDocumentId(e.target.value)} disabled={docs.length === 0}>
-          {!selectedDocument && <option value="">Select a ready document</option>}
+          <option value="" disabled={!topic}>{topic ? "Search all ready class documents" : "Select a ready document"}</option>
           {docs.map((doc) => <option key={doc.id} value={doc.id}>{doc.title} (Unit {doc.unit ?? "–"}, Ch {doc.chapter ?? "–"})</option>)}
+        </Select>
+        <Select label="Purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)}>
+          <option value="">General assessment</option>
+          <option value="check_understanding">Check understanding</option>
+          <option value="reteach">Address misunderstandings</option>
+          <option value="exam_review">Exam review</option>
+        </Select>
+        <Select label="Difficulty" value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty | "")}>
+          <option value="">Mixed</option>
+          <option value="easy">Easy</option>
+          <option value="medium">Medium</option>
+          <option value="hard">Hard</option>
         </Select>
         <Input label="Questions" type="number" min={1} max={20} value={numQuestions} onChange={(e) => setNumQuestions(Number(e.target.value))} />
         {error && <Alert tone="danger">{error}</Alert>}
         {success && <Alert tone="success">{success}</Alert>}
-        <Button type="submit" loading={generating} disabled={!selectedDocument || !title.trim()}>
+        <Button type="submit" loading={generating} disabled={!canGenerate}>
           {generating ? "Generating…" : "Generate quiz"}
         </Button>
         {generating && <p className="text-xs text-tertiary">This uses the AI model and can take up to a minute.</p>}
