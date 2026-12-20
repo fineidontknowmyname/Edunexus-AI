@@ -192,7 +192,7 @@ function Progress({ activeClass, picker }: { activeClass: ClassRow; picker: (cla
           title="Estimated Topic Mastery Breakdown"
           description="Syllabus topics ordered from lowest to highest score"
         />
-        <LearningGraph mastery={d.mastery} />
+        <LearningGraph classId={activeClass.id} mastery={d.mastery} syllabusTopics={d.syllabus_topics ?? []} />
         <CardTakeaway
           text={
             d.mastery.length > 0

@@ -7,9 +7,8 @@ import { CheckCircle2, ListChecks, Lock, Send } from "lucide-react";
 import { apiFetch, ApiError, errorMessage } from "../../../lib/api";
 import { useApi } from "../../../lib/hooks/useApi";
 import { useClasses } from "../../../lib/hooks/useClasses";
-import { useActiveClass } from "../../../lib/hooks/useActiveClass";
 import type { QuizAttemptResult, QuizDetail } from "../../../lib/types";
-import { Button, ButtonLink } from "../../../components/ui/Button";
+import { Button } from "../../../components/ui/Button";
 import { Alert, EmptyState, ErrorState, PageSkeleton } from "../../../components/ui/Feedback";
 import { PageContainer, PageHeader } from "../../../components/ui/PageHeader";
 import { ProgressBar } from "../../../components/ui/Stat";
@@ -34,7 +33,6 @@ function QuizTakeInner() {
 
   const quizQuery = useApi<QuizDetail>(`/quizzes/${params.quizId}`);
   const classes = useClasses();
-  const [activeClass] = useActiveClass(classes.data);
   const [answers, setAnswers] = useState<Record<string, string | string[]>>(() => {
     if (typeof window === "undefined") return {};
     try {
@@ -194,6 +192,7 @@ function QuizTakeInner() {
   }
 
   if (result) {
+    const attemptClass = classes.data?.find((item) => item.id === (result.class_id ?? quiz.class_id));
     const topicEntries = Object.entries(result.topic_scores);
     const weakestTopic = topicEntries.length === 0 ? null : topicEntries.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
 
@@ -203,15 +202,9 @@ function QuizTakeInner() {
           eyebrow={topicParam ? `Topic Assessment Results · ${topicParam}` : "Results"}
           title={quiz.title}
           back={{ href: backHref, label: backLabel }}
-          actions={
-            <div className="flex items-center gap-2.5">
-              <ButtonLink href="/path" variant="secondary">Learning path</ButtonLink>
-              <ButtonLink href="/chat" variant="primary">Ask the tutor</ButtonLink>
-            </div>
-          }
         />
         <QuizResults result={result} quiz={quiz} />
-        {activeClass && <ReflectionPrompt classId={activeClass.id} subjectId={activeClass.subject_id} topic={weakestTopic} />}
+        {attemptClass && <ReflectionPrompt classId={attemptClass.id} subjectId={attemptClass.subject_id} topic={weakestTopic} />}
       </PageContainer>
     );
   }

@@ -27,6 +27,7 @@ import { ChatInput } from "../../components/chat/ChatInput";
 import { MessageBubble } from "../../components/chat/MessageBubble";
 import { SessionList } from "../../components/chat/SessionList";
 import { StudentClassGate } from "../../components/layout/StudentClassGate";
+import { TopicQuizPrepModal } from "../../components/quiz/TopicQuizPrepModal";
 
 let keyCounter = 0;
 function newKey() {
@@ -91,6 +92,7 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
 
   const [seenTopic, setSeenTopic] = useState<string | null>(urlTopic);
   const [guidedTopic, setGuidedTopic] = useState<string | null>(urlTopic);
+  const [practiceTopic, setPracticeTopic] = useState<string | null>(null);
   const [mode, setMode] = useState<SessionMode>(urlTopic ? "socratic" : "study");
   const [draft, setDraft] = useState(urlTopic ? `Help me work through ${urlTopic}` : "");
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
@@ -132,6 +134,11 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const pathQuery = useApi<LearningPathResponse>(`/progress/path?class_id=${activeClass.id}`);
+  const lastReply = messages.findLast((message) => message.role === "assistant");
+  const recognizedTopic = lastReply?.practiceTopic?.trim().toLowerCase();
+  const practiceEntry = recognizedTopic
+    ? pathQuery.data?.path.find((entry) => entry.topic.toLowerCase() === recognizedTopic)
+    : undefined;
   const suggestionTopics = (pathQuery.data?.path ?? [])
     .slice()
     .sort((a, b) => a.priority - b.priority)
@@ -295,6 +302,7 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
             verificationFailed: event.verification_failed ?? false,
             verificationStatus: event.verification_status,
             misconceptionResolved: event.misconception_resolved ?? null,
+            practiceTopic: event.topic,
           }));
         } else if (event.type === "error") {
           failure = event.detail || "The tutor ran into a problem answering that.";
@@ -470,6 +478,11 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
                 <MessageBubble key={m.key} message={m} onFlag={handleFlag} onRetry={handleRetry} retryDisabled={streaming} />
               ))
             )}
+            {practiceEntry && !streaming && !historyLoading && (
+              <Button size="sm" variant="outline" className="self-start" onClick={() => setPracticeTopic(practiceEntry.topic)}>
+                Practice this topic<span className="sr-only">: {practiceEntry.topic}</span>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -507,6 +520,12 @@ function ChatWorkspace({ activeClass, picker }: { activeClass: ClassRow; picker:
           </div>
         </div>
       </Drawer>
+      {practiceTopic && <TopicQuizPrepModal open onClose={() => setPracticeTopic(null)} context={{
+        topic: practiceTopic,
+        class_id: activeClass.id,
+        class_name: activeClass.name,
+        subject_id: activeClass.subject_id,
+      }} />}
     </ChatFullBleed>
   );
 }

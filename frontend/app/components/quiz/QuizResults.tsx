@@ -8,6 +8,7 @@ import { Button } from "../ui/Button";
 import { Flag } from "lucide-react";
 import { ReportQuestionDialog } from "./ReportQuestionDialog";
 import { TopicQuizPrepModal } from "./TopicQuizPrepModal";
+import { ClassNextLearningAction } from "../progress/NextLearningAction";
 import { cn } from "../../lib/cn";
 import { percent } from "../../lib/format";
 
@@ -72,12 +73,10 @@ export function QuizResults({ result, quiz }: { result: QuizAttemptResult; quiz:
             <p className="mt-1 font-mono text-[10px] uppercase tracking-wider text-muted">
               Earned {totalEarnedPoints.toFixed(1)} of {totalPointsPossible.toFixed(1)} points ({correctCount} of {result.results.length} fully correct{partialCount > 0 ? `, ${partialCount} partial credit` : ""}).
             </p>
-            <p className="mt-1.5 font-sans text-xs text-muted">
-              Your topic mastery scores and adaptive curriculum recommendations have been calibrated.
-            </p>
           </div>
         </div>
       </div>
+      {classId && <ClassNextLearningAction classId={classId} />}
 
       {/* Topic Mastery Changes */}
       {Object.keys(result.topic_scores).length > 0 && (

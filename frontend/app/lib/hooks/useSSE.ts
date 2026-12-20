@@ -14,6 +14,7 @@ export interface SSEDoneEvent {
   type: "done";
   session_id?: string;
   message_id?: string;
+  topic?: string | null;
   source_type?: SourceType;
   cached?: boolean;
   citations?: string[];

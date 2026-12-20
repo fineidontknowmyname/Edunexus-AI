@@ -136,6 +136,7 @@ export interface ChatMessageUI {
   retryMessage?: string;
   misconceptionResolved?: string | null;
   createdAt?: string;
+  practiceTopic?: string | null;
 }
 
 export interface ChatHistoryMessage {
@@ -418,6 +419,22 @@ export interface LearningPathEntry {
 export interface LearningPathResponse {
   cold_start: boolean;
   path: LearningPathEntry[];
+  next_action: LearningNextAction | null;
+}
+
+export interface LearningNextAction {
+  kind: "baseline" | "advance" | "prerequisite" | "guided_review" | "practice" | "recall" | "browse";
+  topic: string | null;
+  reason: string;
+}
+
+export interface TopicEvidenceAttempt {
+  attempt_id: string;
+  quiz_id: string;
+  quiz_title: string;
+  completed_at: string | null;
+  score: number;
+  assistance: "reported_used" | "reported_unassisted" | "unknown";
 }
 
 export interface DashboardMasteryEntry {
@@ -457,6 +474,7 @@ export interface DashboardSummary {
 }
 
 export interface DashboardResponse {
+  syllabus_topics?: string[];
   mastery: DashboardMasteryEntry[];
   engagement: EngagementPayload;
   upcoming_focus: DashboardUpcomingFocus | null;

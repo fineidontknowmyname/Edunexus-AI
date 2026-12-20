@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from backend.api import access
@@ -31,9 +31,11 @@ def path(
     db: DbDep,
     current_user: CurrentUser,
     _student: Annotated[None, RequireStudent],
+    response: Response,
     class_id: str | None = None,
 ):
     resolved_class_id = access.student_class_id(db, current_user, class_id)
+    response.headers["Cache-Control"] = "no-store"
     return progress_service.get_learning_path(db, str(current_user.id), resolved_class_id)
 
 
@@ -71,6 +73,20 @@ def export_learning_evidence(
             for row in attempts
         ],
     }
+
+
+@router.get("/topic-evidence")
+def topic_evidence(
+    db: DbDep,
+    current_user: CurrentUser,
+    _student: Annotated[None, RequireStudent],
+    response: Response,
+    class_id: str,
+    topic: Annotated[str, Query(min_length=1, max_length=500)],
+):
+    classroom = access.enrolled_class(db, class_id, current_user)
+    response.headers["Cache-Control"] = "no-store"
+    return {"attempts": progress_service.get_topic_evidence(db, current_user.id, classroom.id, topic)}
 
 
 @router.get("/recommendations", response_model=schemas.ProgressRecommendationsResponse)

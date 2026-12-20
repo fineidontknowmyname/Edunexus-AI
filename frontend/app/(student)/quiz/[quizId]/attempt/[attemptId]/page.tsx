@@ -4,9 +4,7 @@ import { Suspense } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useApi } from "../../../../../lib/hooks/useApi";
 import { useClasses } from "../../../../../lib/hooks/useClasses";
-import { useActiveClass } from "../../../../../lib/hooks/useActiveClass";
 import type { QuizAttemptDetail } from "../../../../../lib/types";
-import { ButtonLink } from "../../../../../components/ui/Button";
 import { Alert, ErrorState, PageSkeleton } from "../../../../../components/ui/Feedback";
 import { PageContainer, PageHeader } from "../../../../../components/ui/PageHeader";
 import { QuizResults } from "../../../../../components/quiz/QuizResults";
@@ -27,7 +25,6 @@ function QuizAttemptViewInner() {
 
   const attemptQuery = useApi<QuizAttemptDetail>(`/quizzes/attempts/${params.attemptId}`);
   const classes = useClasses();
-  const [activeClass] = useActiveClass(classes.data);
 
   const backHref = originParam === "recommendations" ? "/progress" : "/quiz";
   const backLabel = originParam === "recommendations" ? "Back to recommendations" : "All quizzes";
@@ -50,6 +47,7 @@ function QuizAttemptViewInner() {
   }
 
   const attempt = attemptQuery.data;
+  const attemptClass = classes.data?.find((item) => item.id === (attempt.class_id ?? attempt.quiz?.class_id));
   const topicEntries = Object.entries(attempt.topic_scores || {});
   const weakestTopic = topicEntries.length === 0 ? null : topicEntries.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
 
@@ -60,12 +58,6 @@ function QuizAttemptViewInner() {
         title={attempt.quiz_title || "Quiz Evaluation"}
         description={attempt.completed_at ? `Completed on ${new Date(attempt.completed_at).toLocaleDateString()}` : undefined}
         back={{ href: backHref, label: backLabel }}
-        actions={
-          <div className="flex items-center gap-2.5">
-            <ButtonLink href="/path" variant="secondary">Learning path</ButtonLink>
-            <ButtonLink href="/chat" variant="primary">Ask the tutor</ButtonLink>
-          </div>
-        }
       />
 
       {attempt.evidence_status === "legacy_unverified" && (
@@ -76,6 +68,7 @@ function QuizAttemptViewInner() {
       <QuizResults
         result={{
           attempt_id: attempt.attempt_id || attempt.id,
+          class_id: attempt.class_id,
           score: attempt.score,
           score_ratio: attempt.score_ratio,
           passing_ratio: attempt.passing_ratio,
@@ -86,10 +79,10 @@ function QuizAttemptViewInner() {
         quiz={attempt.quiz}
       />
 
-      {activeClass && (
+      {attemptClass && (
         <ReflectionPrompt
-          classId={activeClass.id}
-          subjectId={activeClass.subject_id}
+          classId={attemptClass.id}
+          subjectId={attemptClass.subject_id}
           topic={weakestTopic}
         />
       )}

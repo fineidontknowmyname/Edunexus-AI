@@ -14,15 +14,17 @@ export function MasteryBar({
   score,
   trend,
   attempts,
+  needsReview = false,
 }: {
   topic: string;
   score: number;
   trend: MasteryTrend;
   attempts: number;
+  needsReview?: boolean;
 }) {
   const pct = Math.round(score * 100);
   const t = TREND[trend] ?? TREND.stable;
-  const Icon = t.icon;
+  const Icon = needsReview ? null : t.icon;
 
   return (
     <div className="flex flex-col gap-2 rounded-[2px] p-3.5 bg-surface border border-line hover:border-ink transition-colors">
@@ -32,9 +34,9 @@ export function MasteryBar({
           <span className="min-w-0 truncate font-serif text-[16px] text-ink">{topic}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className={`inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-[0.04em] ${t.className}`}>
+          <span className={`inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-[0.04em] ${needsReview ? "text-accent-red" : t.className}`}>
             {Icon && <Icon className="h-3 w-3" aria-hidden="true" />}
-            {t.label}
+            {needsReview ? "Needs review" : t.label}
           </span>
           <span className="w-20 text-right font-mono text-xs tabular-nums text-ink">
             {pct}%

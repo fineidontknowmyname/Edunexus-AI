@@ -427,6 +427,7 @@ def chat_query(
                 "type": "done",
                 "session_id": str(turn.session_id),
                 "message_id": saved["message_id"],
+                "topic": turn.query_topic if saved["source_type"] == SourceType.curriculum.value and not verification_failed else None,
                 "source_type": saved["source_type"],
                 "cached": turn.cached is not None,
                 "citations": saved["citations"],

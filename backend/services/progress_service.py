@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -48,6 +49,17 @@ def calculate_trend(scores_most_recent_first: list[float]) -> MasteryTrend:
     return MasteryTrend.stable
 
 
+def _topic_score(raw: str | None, topic_key: str) -> float | None:
+    try:
+        scores = json.loads(raw or "{}")
+        if not isinstance(scores, dict):
+            return None
+        matches = [value for name, value in scores.items() if normalize_topic_key(name) == topic_key]
+        return float(matches[-1]) if matches else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _topic_score_history(db: Session, student_id: str, class_id: str, topic: str) -> list[float]:
     attempts = (
         db.query(QuizAttempt)
@@ -61,24 +73,32 @@ def _topic_score_history(db: Session, student_id: str, class_id: str, topic: str
         .all()
     )
     target_key = normalize_topic_key(topic)
-    scores: list[float] = []
-    for attempt in attempts:
-        if not attempt.topic_scores:
+    return [score for attempt in attempts if (score := _topic_score(attempt.topic_scores, target_key)) is not None]
+
+
+def get_topic_evidence(db: Session, student_id: UUID, class_id: UUID, topic: str) -> list[dict[str, Any]]:
+    query = (
+        db.query(QuizAttempt.id, QuizAttempt.quiz_id, Quiz.title, QuizAttempt.completed_at,
+                 QuizAttempt.topic_scores, QuizAttempt.assessment_snapshot)
+        .join(Quiz, Quiz.id == QuizAttempt.quiz_id)
+        .filter(QuizAttempt.student_id == student_id, Quiz.class_id == class_id,
+                QuizAttempt.completed.is_(True), QuizAttempt.topic_scores.is_not(None))
+        .order_by(QuizAttempt.completed_at.desc().nulls_last(), QuizAttempt.id.desc())
+    )
+    topic_key = normalize_topic_key(topic)
+    evidence = []
+    for attempt_id, quiz_id, title, completed_at, scores, snapshot in query.yield_per(50):
+        score = _topic_score(scores, topic_key)
+        if score is None:
             continue
-        try:
-            topic_scores: dict[str, float] = json.loads(attempt.topic_scores)
-        except json.JSONDecodeError:
-            continue
-        matched_val = None
-        for k, v in topic_scores.items():
-            if normalize_topic_key(k) == target_key:
-                matched_val = v
-        if matched_val is not None:
-            try:
-                scores.append(float(matched_val))
-            except (TypeError, ValueError):
-                pass
-    return scores
+        evidence.append({
+            "attempt_id": str(attempt_id), "quiz_id": str(quiz_id), "quiz_title": title,
+            "completed_at": completed_at, "score": score,
+            "assistance": (snapshot or {}).get("assistance", "unknown"),
+        })
+        if len(evidence) == 8:
+            break
+    return evidence
 
 
 def update_mastery_after_attempt(
@@ -295,37 +315,77 @@ def compute_dashboard_summary(
     }
 
 
+def choose_next_action(entries: list[dict], prerequisites: dict[str, list[str]], misconceptions: set[str]) -> dict:
+    by_topic = {normalize_topic_key(entry["topic"]): entry for entry in entries}
+    locked = {normalize_topic_key(topic) for topic in misconceptions}
+    for entry in entries:
+        topic = entry["topic"]
+        key = normalize_topic_key(topic)
+        if entry["priority"] == 5 and key not in locked:
+            continue
+        for name in prerequisites.get(topic, []):
+            prerequisite_key = normalize_topic_key(name)
+            prior = by_topic.get(prerequisite_key)
+            if prerequisite_key != key and prior and (
+                prerequisite_key in locked or (prior["attempts"] and prior["mastery_score"] < WEAK_THRESHOLD)
+            ):
+                return {"kind": "prerequisite", "topic": prior["topic"], "reason": f"Review this prerequisite before returning to {topic}."}
+        if key in locked:
+            return {"kind": "guided_review", "topic": topic, "reason": "A misconception from your quiz answers still needs attention."}
+        if entry["review_due"]:
+            return {"kind": "recall", "topic": topic, "reason": "A delayed recall check is due. Try answering from memory first."}
+        if not entry["attempts"]:
+            if any(previous["priority"] == 5 and previous["syllabus_index"] < entry["syllabus_index"] for previous in entries):
+                return {"kind": "advance", "topic": topic, "reason": "Your earlier topic scores are strong. Start the next unassessed topic with a short check."}
+            return {"kind": "baseline", "topic": topic, "reason": "There are no scored attempts for this topic yet. Start with a short check."}
+        return {"kind": "practice", "topic": topic, "reason": "Your topic scores suggest more practice. Try a fresh set of questions."}
+    reason = (
+        "There are no priority topics or recall checks due right now. You can choose another quiz."
+        if entries else "Topic recommendations will appear when your class has topics to study. You can check for available quizzes."
+    )
+    return {"kind": "browse", "topic": None, "reason": reason}
+
+
 def get_learning_path(db: Session, student_id: str, class_id: str) -> dict[str, Any]:
     student_context = context_service.assemble_student_context(db, student_id, class_id)
     class_context = context_service.assemble_class_context(db, class_id)
+    student_uuid, class_uuid = UUID(str(student_id)), UUID(str(class_id))
 
     subject_id = class_context.get("subject_id")
     topic_graph = load_topic_graph_db(db, subject_id) if subject_id else {}
-    if topic_graph:
-        vocabulary = list(topic_graph.keys())
-    else:
-        vocabulary = list(load_prerequisite_map(class_context["subject"]).keys())
+    prerequisites = {topic: value["requires"] for topic, value in topic_graph.items()} if topic_graph else load_prerequisite_map(class_context["subject"])
+    vocabulary = list(prerequisites)
 
     uploaded_topics = set(context_service.get_uploaded_topics(db, class_id, class_context["subject"]))
     mastery = student_context["mastery"]
-    already_tracked = set(mastery.keys())
-    syllabus_topics = [t for t in vocabulary if t in uploaded_topics or t in already_tracked or not uploaded_topics]
+    mastery_by_key = {normalize_topic_key(name): data for name, data in mastery.items()}
+    uploaded_keys = {normalize_topic_key(topic) for topic in uploaded_topics}
+    covered_keys = uploaded_keys | mastery_by_key.keys()
+    syllabus_topics = [t for t in vocabulary if topic_graph or not uploaded_keys or normalize_topic_key(t) in covered_keys]
+    # Imported materials and newer assessments can introduce topics before the syllabus graph is updated.
+    topic_keys = {normalize_topic_key(topic) for topic in syllabus_topics}
+    for topic in sorted(uploaded_topics | mastery.keys()):
+        key = normalize_topic_key(topic)
+        if key and key not in topic_keys and key not in {"general", "unmapped", "none"}:
+            syllabus_topics.append(topic)
+            topic_keys.add(key)
     upcoming = student_context.get("upcoming_focus")
     topics_in_scope = set(upcoming["topics_in_scope"]) if upcoming else set()
     days_remaining = upcoming["days_remaining"] if upcoming else None
 
     entries = []
-    mastery_rows = {row.topic: row for row in db.query(TopicMastery).filter_by(
-        student_id=student_id, class_id=class_id,
+    mastery_rows = {normalize_topic_key(row.topic): row for row in db.query(TopicMastery).filter_by(
+        student_id=student_uuid, class_id=class_uuid,
     )}
     now = datetime.now(timezone.utc)
     for index, topic in enumerate(syllabus_topics):
-        entry = mastery.get(topic)
+        key = normalize_topic_key(topic)
+        entry = mastery_by_key.get(key)
         attempted = bool(entry and entry["attempts"] > 0)
         score = entry["score"] if entry else 0.0
         in_scope = topic in topics_in_scope
         priority = _assign_priority(attempted, score, in_scope, days_remaining)
-        due_at = routing_service.review_due_at(mastery_rows.get(topic))
+        due_at = routing_service.review_due_at(mastery_rows.get(key))
         review_due = due_at is not None and due_at <= now
         if review_due:
             priority = min(priority, 2)
@@ -342,11 +402,12 @@ def get_learning_path(db: Session, student_id: str, class_id: str) -> dict[str, 
         })
 
     entries.sort(key=lambda e: (e["priority"], 0 if e["in_assessment_scope"] else 1, e["syllabus_index"]))
+    misconceptions = routing_service.intervene_topics(db, student_uuid, class_uuid) if entries and mastery else set()
 
     cold_start = len(mastery) == 0
     print(f"[PROGRESS] Learning path built: {len(entries)} topics, cold_start={cold_start}")
 
-    return {"cold_start": cold_start, "path": entries}
+    return {"cold_start": cold_start, "path": entries, "next_action": choose_next_action(entries, prerequisites, misconceptions)}
 
 
 def get_dashboard(db: Session, student_id: str, class_id: str) -> dict[str, Any]:
@@ -413,6 +474,7 @@ def get_dashboard(db: Session, student_id: str, class_id: str) -> dict[str, Any]
             }
             for topic, v in mastery.items()
         ],
+        "syllabus_topics": syllabus_topics,
         "engagement": engagement,
         "upcoming_focus": student_context.get("upcoming_focus"),
         "stale_topics": stale_topics,

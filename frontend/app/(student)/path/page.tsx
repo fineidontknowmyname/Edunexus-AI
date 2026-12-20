@@ -1,11 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { ChevronDown, Info, Route } from "lucide-react";
 import { useApi } from "../../lib/hooks/useApi";
 import { percent, plural } from "../../lib/format";
-import type { ClassRow, LearningPathEntry, LearningPathResponse, RoutingMap } from "../../lib/types";
+import type { ClassRow, LearningPathResponse, RoutingMap } from "../../lib/types";
 import type { BadgeTone } from "../../components/ui/Badge";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
@@ -14,6 +13,7 @@ import { PageContainer, PageHeader } from "../../components/ui/PageHeader";
 import { ProgressBar } from "../../components/ui/Stat";
 import { StudentClassGate } from "../../components/layout/StudentClassGate";
 import { RecommendationPanel } from "../../components/progress/RecommendationPanel";
+import { NextLearningAction } from "../../components/progress/NextLearningAction";
 import { cn } from "../../lib/cn";
 
 const PRIORITY_LABEL: Record<number, { text: string; tone: BadgeTone }> = {
@@ -24,10 +24,6 @@ const PRIORITY_LABEL: Record<number, { text: string; tone: BadgeTone }> = {
   4: { text: "In progress", tone: "blue" },
   5: { text: "Strong", tone: "green" },
 };
-
-function ctaFor(entry: LearningPathEntry) {
-  return entry.attempts === 0 ? { href: "/quiz", label: "Take a quiz" } : { href: "/chat", label: "Ask the tutor" };
-}
 
 export default function LearningPathPage() {
   return <StudentClassGate width="narrow">{(activeClass, picker) => <LearningPath key={activeClass.id} activeClass={activeClass} picker={picker} />}</StudentClassGate>;
@@ -67,6 +63,7 @@ function LearningPath({ activeClass, picker }: { activeClass: ClassRow; picker: 
         </div>
       ) : (
         <>
+          <NextLearningAction classId={activeClass.id} className={activeClass.name} path={path.data} />
           {path.data.cold_start && (
             <Alert tone="info" title="This is syllabus order for now">
               Complete a quiz and your path will reorder around what you need most.
@@ -78,17 +75,11 @@ function LearningPath({ activeClass, picker }: { activeClass: ClassRow; picker: 
               icon={<Route className="h-5 w-5" />}
               title="No topics tracked yet"
               description="Ask your teacher to upload course notes, or take a quiz to get started."
-              action={
-                <Link href="/quiz" className="font-mono text-xs uppercase tracking-[0.06em] text-accent-red hover:underline">
-                  Browse quizzes
-                </Link>
-              }
             />
           ) : (
             <ol className="flex flex-col gap-3">
               {path.data.path.map((entry, index) => {
                 const label = PRIORITY_LABEL[entry.priority] ?? PRIORITY_LABEL[3];
-                const cta = ctaFor(entry);
                 const isOpen = expanded.has(entry.topic);
                 const panelId = `help-${index}`;
                 const needsGuidance = routing.data?.[entry.topic] === "intervene";
@@ -130,12 +121,6 @@ function LearningPath({ activeClass, picker }: { activeClass: ClassRow; picker: 
                           {isOpen ? "Hide help" : entry.review_due ? "Open recall practice" : "Get help"}
                           <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", isOpen && "rotate-180")} aria-hidden />
                         </button>
-                        <Link
-                          href={cta.href}
-                          className="inline-flex h-8 items-center rounded-full border border-control-line bg-surface2 px-3.5 font-mono text-[11px] uppercase tracking-[0.06em] text-ink hover:bg-ink hover:text-bg transition-colors"
-                        >
-                          {cta.label}
-                        </Link>
                       </div>
                     </div>
                     {isOpen && (

@@ -10,7 +10,12 @@ from backend.models.db import PrerequisiteMap
 
 
 def load_topic_graph_db(db: Session, subject_id: str) -> dict[str, dict]:
-    rows = db.query(PrerequisiteMap).filter(PrerequisiteMap.subject_id == subject_id).all()
+    rows = (
+        db.query(PrerequisiteMap)
+        .filter(PrerequisiteMap.subject_id == subject_id)
+        .order_by(PrerequisiteMap.order_index, PrerequisiteMap.created_at, PrerequisiteMap.topic)
+        .all()
+    )
     return {
         row.topic: {
             "description": row.description or "",

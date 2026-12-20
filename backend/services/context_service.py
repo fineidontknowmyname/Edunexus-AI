@@ -233,18 +233,19 @@ def detect_topic_for_subject(
 
 
 def get_uploaded_topics(db: Session, class_id: str, subject: str) -> list[str]:
-    from backend.models.db import Chunk, Document
+    from backend.models.db import Chunk, Document, DocumentStatus
 
-    chunk_rows = (
-        db.query(Chunk.text)
+    chunks = (
+        db.query(Chunk)
         .join(Document, Chunk.document_id == Document.id)
-        .filter(Document.class_id == class_id, Document.deleted == False)  # noqa: E712
-        .all()
+        .filter(Document.class_id == class_id, Document.deleted.is_(False), Document.status == DocumentStatus.ready)
     )
-    combined_text = " ".join(row[0] for row in chunk_rows).lower()
-
+    tagged = {topic for (topic,) in chunks.with_entities(Chunk.topic).filter(Chunk.topic.is_not(None)).distinct() if topic}
     vocabulary = list(load_prerequisite_map(subject).keys())
-    present = [t for t in vocabulary if t.lower() in combined_text]
+    if vocabulary:
+        combined_text = " ".join(text for (text,) in chunks.with_entities(Chunk.text)).lower()
+        tagged.update(topic for topic in vocabulary if topic.lower() in combined_text)
+    present = sorted(tagged)
     print(f"[CONTEXT] Topics actually present in class={class_id}'s uploaded content: {present}")
     return present
 

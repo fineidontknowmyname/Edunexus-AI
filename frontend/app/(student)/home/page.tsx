@@ -1,46 +1,30 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
 import {
-  BookOpen,
-  ListChecks,
   MessageSquare,
-  Route,
 } from "lucide-react";
 import { useApi } from "../../lib/hooks/useApi";
 import { useAuth } from "../../lib/hooks/useAuth";
 import { firstName, percent, plural } from "../../lib/format";
-import { getRecommendationPresentation, type RecommendationMode } from "../../lib/recommendationPresentation";
 import type {
   AvailableQuiz,
   ClassRow,
   DashboardResponse,
-  LearningPathEntry,
-  LearningPathResponse,
   QuizAttemptSummary,
-  RoutingMap,
 } from "../../lib/types";
-import { Button, ButtonLink } from "../../components/ui/Button";
+import { ButtonLink } from "../../components/ui/Button";
 import { EmptyState, ErrorState, Skeleton } from "../../components/ui/Feedback";
 import { PageContainer } from "../../components/ui/PageHeader";
 import { KpiStrip, KpiCell, FocusRow, ProgressBar } from "../../components/ui/Stat";
 import { ProgressRing } from "../../components/ui/DataVisualizations";
 import { StudentClassGate } from "../../components/layout/StudentClassGate";
-import { guidedSessionHref } from "../../components/progress/RecommendationPanel";
-import { RecommendationModeBanner } from "../../components/progress/RecommendationModeBanner";
-import { TopicQuizPrepModal } from "../../components/quiz/TopicQuizPrepModal";
+import { ClassNextLearningAction } from "../../components/progress/NextLearningAction";
 
 function greeting(): string {
   const hour = new Date().getHours();
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
   return "Good evening";
-}
-
-function pickNext(path: LearningPathEntry[]): LearningPathEntry | null {
-  if (path.length === 0) return null;
-  return [...path].sort((a, b) => a.priority - b.priority || a.syllabus_index - b.syllabus_index)[0];
 }
 
 export default function StudentHomePage() {
@@ -53,11 +37,8 @@ export default function StudentHomePage() {
 
 function StudentHome({ activeClass, picker }: { activeClass: ClassRow; picker: (className?: string) => React.ReactNode }) {
   const { user } = useAuth();
-  const [prepModalTopic, setPrepModalTopic] = useState<string | null>(null);
   const qs = `class_id=${activeClass.id}`;
   const dashboard = useApi<DashboardResponse>(`/progress/dashboard?${qs}`);
-  const path = useApi<LearningPathResponse>(`/progress/path?${qs}`);
-  const routing = useApi<RoutingMap>(`/progress/routing?${qs}`);
   const quizzes = useApi<AvailableQuiz[]>(`/quizzes/available?${qs}`);
   const attempts = useApi<QuizAttemptSummary[]>("/quizzes/attempts/mine");
 
@@ -68,19 +49,6 @@ function StudentHome({ activeClass, picker }: { activeClass: ClassRow; picker: (
   const totalSyllabus = summary?.total_syllabus_topics ?? d?.mastery.length ?? 0;
   const attemptedCount = summary?.attempted_topics ?? d?.mastery.length ?? 0;
   const coverageRatio = summary?.coverage_ratio ?? (totalSyllabus > 0 ? attemptedCount / totalSyllabus : 0);
-  const next = path.data ? pickNext(path.data.path) : null;
-  const nextRouting = next ? routing.data?.[next.topic] : undefined;
-  const nextMode: RecommendationMode | null = next
-    ? next.attempts === 0
-      ? "initial_assessment"
-      : nextRouting === "intervene"
-      ? "ai_session"
-      : "static"
-    : null;
-  const nextPresentation = nextMode ? getRecommendationPresentation(nextMode) : null;
-  const interveneTopics = Object.entries(routing.data ?? {})
-    .filter(([, label]) => label === "intervene")
-    .map(([topic]) => topic);
   const lastScoreByQuiz = new Map<string, number>();
   for (const a of attempts.data ?? []) {
     if (!lastScoreByQuiz.has(a.quiz_id)) lastScoreByQuiz.set(a.quiz_id, a.score);
@@ -152,96 +120,7 @@ function StudentHome({ activeClass, picker }: { activeClass: ClassRow; picker: (
       <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.8fr] gap-8">
         {/* Left Column: Recommended Focus & Available Quizzes */}
         <div className="flex flex-col gap-8">
-          {/* Recommended Next Focus Panel */}
-          <div className="bg-surface border border-line p-6 rounded-[2px]">
-            <div className="font-mono text-[9px] uppercase tracking-[0.1em] text-red mb-2">
-              [ RECOMMENDED NEXT FOCUS ]
-            </div>
-            <h3 className="font-serif text-2xl sm:text-[29px] text-ink leading-tight mb-4">
-              Continue where you left off.
-            </h3>
-
-            {path.error ? (
-              <ErrorState message={path.error} onRetry={path.reload} />
-            ) : !path.data ? (
-              <div className="space-y-3">
-                <Skeleton className="h-14 w-full" />
-                <Skeleton className="h-14 w-full" />
-              </div>
-            ) : !next ? (
-              <EmptyState
-                compact
-                bracket="RECOMMENDATIONS"
-                icon={<Route className="h-5 w-5" />}
-                title="No topics tracked yet"
-                description="Once syllabus materials are approved, your personalized learning path will populate here."
-              />
-            ) : (
-              <div className="border border-line bg-surface2/50 p-5 rounded-[2px] mt-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="dot" aria-hidden="true" />
-                    <h4 className="font-serif text-2xl text-ink leading-snug">{next.topic}</h4>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {next.in_assessment_scope && (
-                      <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-red border border-red/40 px-2 py-0.5 rounded-[2px]">
-                        In Exam Scope
-                      </span>
-                    )}
-                    {nextRouting === "intervene" && (
-                      <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-warning border border-warning/40 px-2 py-0.5 rounded-[2px]">
-                        Guided Review
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {nextMode && <div className="mt-3"><RecommendationModeBanner mode={nextMode} /></div>}
-
-                {next.attempts > 0 && (
-                  <ProgressBar value={next.mastery_score} label={`${next.topic} estimated mastery`} className="mt-3 max-w-md" />
-                )}
-
-                <div className="mt-5 flex flex-wrap gap-2.5">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<ListChecks className="h-3.5 w-3.5" aria-hidden />}
-                    onClick={() => setPrepModalTopic(next.topic)}
-                  >
-                    {nextPresentation?.primaryCta || "Take a Test"} →
-                  </Button>
-                  {nextMode === "ai_session" ? (
-                    <ButtonLink href={guidedSessionHref(next.topic)} variant="outline" size="sm">
-                      {nextPresentation?.secondaryCta}
-                    </ButtonLink>
-                  ) : (
-                    <ButtonLink href="/progress" variant="outline" size="sm" icon={<BookOpen className="h-3.5 w-3.5" aria-hidden />}>
-                      {nextPresentation?.secondaryCta || "Learn Concept"}
-                    </ButtonLink>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {interveneTopics.filter((t) => t !== next?.topic).length > 0 && (
-              <div className="mt-4 pt-3 border-t border-line font-mono text-[9px] uppercase tracking-[0.08em] flex flex-wrap items-center gap-2 text-muted">
-                <span>Other flagged topics:</span>
-                {interveneTopics
-                  .filter((t) => t !== next?.topic)
-                  .map((t) => (
-                    <Link
-                      key={t}
-                      href={guidedSessionHref(t)}
-                      className="border border-line px-2 py-0.5 text-ink hover:border-red hover:text-red transition-colors"
-                    >
-                      {t} ↗
-                    </Link>
-                  ))}
-              </div>
-            )}
-          </div>
+          <ClassNextLearningAction classId={activeClass.id} className={activeClass.name} />
 
           {/* Assigned & Practice Quizzes Panel */}
           <div className="bg-surface border border-line p-6 rounded-[2px]">
@@ -399,17 +278,6 @@ function StudentHome({ activeClass, picker }: { activeClass: ClassRow; picker: (
         </div>
       </div>
 
-      <TopicQuizPrepModal
-        open={Boolean(prepModalTopic)}
-        onClose={() => setPrepModalTopic(null)}
-        context={prepModalTopic ? {
-          topic: prepModalTopic,
-          mastery_score: next?.topic === prepModalTopic ? next?.mastery_score : null,
-          attempts: next?.topic === prepModalTopic ? next?.attempts : 0,
-          class_id: activeClass.id,
-          class_name: activeClass.name,
-        } : null}
-      />
     </PageContainer>
   );
 }
