@@ -1497,7 +1497,7 @@ function GenerateCard({
     setError(null);
     setSuccess(null);
     try {
-      const result = await apiFetch<{ quiz_id: string; question_count: number }>("/quizzes/generate", {
+      const result = await apiFetch<{ quiz_id: string; question_count: number; capacity_limited?: boolean }>("/quizzes/generate", {
         method: "POST",
         body: {
           class_id: activeClass.id,
@@ -1512,7 +1512,9 @@ function GenerateCard({
           purpose: purpose || undefined,
         },
       });
-      setSuccess(result.question_count < numQuestions
+      setSuccess(result.capacity_limited
+        ? `Saved ${result.question_count} of ${numQuestions} requested questions. AI capacity paused generation. You can review the draft and add questions.`
+        : result.question_count < numQuestions
         ? `Draft opened with ${result.question_count} of ${numQuestions} requested questions. Review or add questions before publishing.`
         : `"${title.trim()}" opened for review.`);
       setTitle("");
@@ -1578,7 +1580,7 @@ function GenerateCard({
         <Button type="submit" loading={generating} disabled={!canGenerate}>
           {generating ? "Generating…" : "Generate quiz"}
         </Button>
-        {generating && <p className="text-xs text-tertiary">This uses the AI model and can take up to a minute.</p>}
+        {generating && <p role="status" className="text-xs text-tertiary">Drafting and checking questions in batches. If AI capacity is busy, we’ll wait and retry automatically.</p>}
       </form>
     </Card>
   );

@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     groq_secondary_tpm: int = Field(default=8000, gt=0)
     llm_max_concurrent: int = Field(default=4, gt=0)
     llm_timeout_seconds: float = Field(default=45, gt=0)
+    llm_capacity_wait_seconds: float = Field(default=65, ge=0, le=120)
+    llm_ollama_fallback_model: str = ""
     embedding_model: str = "all-MiniLM-L6-v2"
 
     youtube_api_key: str = ""
@@ -76,7 +78,7 @@ def validate_production_settings(settings: Settings) -> None:
         )
     if not settings.database_url.startswith("postgresql"):
         problems.append("DATABASE_URL must point at PostgreSQL with pgvector")
-    if settings.llm_provider.lower() == "groq" and not settings.groq_api_key:
+    if settings.llm_provider.lower() == "groq" and not settings.groq_api_key and not settings.llm_ollama_fallback_model:
         problems.append("GROQ_API_KEY is required when LLM_PROVIDER is groq")
     if problems:
         raise RuntimeError("Refusing to start in production: " + "; ".join(problems) + ".")

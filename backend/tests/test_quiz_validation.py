@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from backend.llm.model_pool import ModelCapacityError
 from backend.models.db import Chunk, Class, Document, DocumentStatus, QuestionDifficulty, Quiz, QuizQuestion, ReviewStatus
 from backend.services import quiz_service
 from backend.services.quiz_service import _normalize_answer, _validate_generated_question
@@ -47,7 +48,8 @@ def test_topic_grounding_excludes_unready_and_other_class_sources():
 
 
 @pytest.mark.asyncio
-async def test_focused_faculty_quiz_validates_objective_and_keeps_source_provenance(monkeypatch):
+@pytest.mark.parametrize("question_count", [1, 20])
+async def test_focused_faculty_quiz_validates_objective_and_keeps_source_provenance(monkeypatch, question_count):
     class_id, subject_id, topic_id, document_id, objective_id = (uuid4() for _ in range(5))
     topic = SimpleNamespace(id=topic_id, topic="Round Robin")
     objective = SimpleNamespace(id=objective_id, topic_id=uuid4(), review_status="approved", statement="Explain the time quantum")
@@ -72,14 +74,17 @@ async def test_focused_faculty_quiz_validates_objective_and_keeps_source_provena
         "explanation": "Round Robin gives each process a fixed time quantum.",
         "chunk_index": 1,
     }
-    provider = SimpleNamespace(generate=AsyncMock(return_value=json.dumps([
+    first_batch = json.dumps([
         {**question, "difficulty": "easy"},
         {**question, "difficulty": "medium"},
-    ])))
+    ])
+    if question_count == 20:
+        first_batch = first_batch[:-1] + ', {"question_text": "unfinished'
+    provider = SimpleNamespace(generate=AsyncMock(side_effect=[first_batch, ModelCapacityError(56)]))
     monkeypatch.setattr(quiz_service.rag_service, "get_llm_provider", lambda _: (provider, 0))
     request = {
         "db": db, "class_id": str(class_id), "document_id": str(document_id), "unit": 2, "chapter": 4,
-        "title": "Follow-up", "created_by_id": uuid4(), "embedding_model": None, "num_questions": 1,
+        "title": "Follow-up", "created_by_id": uuid4(), "embedding_model": None, "num_questions": question_count,
         "topic": "round robin", "objective_id": objective_id, "difficulty": QuestionDifficulty.medium, "purpose": "reteach",
     }
 
@@ -92,7 +97,10 @@ async def test_focused_faculty_quiz_validates_objective_and_keeps_source_provena
     assert isinstance(quiz, Quiz) and quiz.status == ReviewStatus.pending_review
     assert grounding.call_args.kwargs["document_id"] == str(document_id)
     assert grounding.call_args.kwargs["objective_statement"] == objective.statement
-    prompt = provider.generate.await_args.args[0]
+    prompt = provider.generate.await_args_list[0].args[0]
+    assert provider.generate.await_count == (2 if question_count == 20 else 1)
+    assert provider.generate.await_args_list[0].kwargs["max_tokens"] < 3000
+    assert quiz._capacity_limited is (question_count == 20)
     assert topic.topic in prompt and objective.statement in prompt and "common misunderstandings" in prompt
     questions = [call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], QuizQuestion)]
     assert len(questions) == 1

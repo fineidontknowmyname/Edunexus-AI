@@ -8,6 +8,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
+import httpx
 from fastapi import BackgroundTasks, HTTPException
 
 from backend.api import quizzes
@@ -115,7 +116,95 @@ def test_capacity_is_reserved_and_reconciled_with_provider_usage():
     assert pool.in_flight == 0
     assert pool.reserved[0] == 0
     assert pool.usage[0] == 7
-    with pytest.raises(TimeoutError):
+    with pytest.raises(ModelCapacityError, match="5 seconds"):
         with pool.reserve(0, "tutor", "Question", "", 8):
             raise TimeoutError()
     assert pool.in_flight == 0 and pool.reserved[0] == 0
+
+
+def test_provider_rate_limit_falls_back_without_charging_rejected_request():
+    pool = ModelPool()
+    pool.wait_seconds = 0
+    calls = []
+
+    class Provider:
+        def __init__(self, limited):
+            self.limited = limited
+
+        async def generate(self, *_args, **_kwargs):
+            calls.append(self.limited)
+            if self.limited:
+                request = httpx.Request("POST", "https://example.invalid")
+                response = httpx.Response(429, headers={"Retry-After": "56"}, request=request)
+                response.raise_for_status()
+            reported_tokens.set(12)
+            return "answer"
+
+    pool.providers = [Provider(True), Provider(False)]
+    pool.limits = [8000, 8000]
+    pool.usage = [0, 0]
+    pool.reserved = [0, 0]
+    pool.blocked_until = [0.0, 0.0]
+    pool.history = [pool.history[0], type(pool.history[0])()]
+    provider, _ = pool.get_provider("assessment_draft")
+    assert asyncio.run(provider.generate("Question", 100)) == "answer"
+    assert calls == [True, False]
+    assert provider.last_model_index == 1
+    assert pool.usage == [0, 12]
+    assert pool.pending == pool.in_flight == 0
+
+
+def test_capacity_wait_resumes_when_concurrency_slot_opens():
+    pool = ModelPool()
+    pool.max_concurrent = 1
+    pool.wait_seconds = 1
+    pool.providers[0] = SimpleNamespace(generate=_answer)
+
+    async def run():
+        provider, _ = pool.get_provider()
+        with pool.reserve(0, "tutor", "Held", "", 8):
+            next_task = asyncio.create_task(provider.generate("Question", 8))
+            await asyncio.sleep(0.02)
+            assert not next_task.done()
+        assert await next_task == "answer"
+        assert pool.pending == pool.in_flight == 0
+
+    asyncio.run(run())
+
+
+async def _answer(*_args, **_kwargs):
+    return "answer"
+
+
+@pytest.mark.parametrize("emitted", [False, True])
+def test_stream_retries_only_before_first_token(emitted):
+    pool = ModelPool()
+    pool.wait_seconds = 0
+
+    async def flakey(*_args, **_kwargs):
+        if emitted:
+            yield "original"
+        raise TimeoutError()
+
+    async def fallback(*_args, **_kwargs):
+        yield "fallback"
+
+    pool.providers = [SimpleNamespace(stream=flakey), SimpleNamespace(stream=fallback)]
+    pool.limits = [None, None]
+    pool.usage = [0, 0]
+    pool.reserved = [0, 0]
+    pool.blocked_until = [0.0, 0.0]
+    pool.history = [pool.history[0], type(pool.history[0])()]
+
+    async def run():
+        provider, _ = pool.get_provider()
+        stream = provider.stream("Question", 30)
+        if emitted:
+            assert await anext(stream) == "original"
+            with pytest.raises(ModelCapacityError):
+                await anext(stream)
+        else:
+            assert [token async for token in stream] == ["fallback"]
+        assert pool.pending == pool.in_flight == 0
+
+    asyncio.run(run())

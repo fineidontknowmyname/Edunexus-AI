@@ -1,12 +1,15 @@
+import asyncio
 import json
 import logging
 import re
 import uuid
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Any
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
+from backend.llm.model_pool import ModelCapacityError
 
 from backend.models.db import (
     Chunk,
@@ -258,6 +261,31 @@ def _extract_json_array(text: str) -> list[dict[str, Any]]:
     if match:
         return json.loads(match.group(0))
     raise ValueError(f"Could not parse JSON array from LLM output: {text[:200]!r}")
+
+
+def _read_quiz_batch(raw: str) -> list:
+    try:
+        parsed = _extract_json_array(raw)
+        return parsed if isinstance(parsed, list) else []
+    except ValueError:
+        # A completion cut off at its token limit can still contain complete candidates.
+        position = raw.find("[")
+        if position < 0:
+            return []
+        remaining = raw[position + 1:].lstrip()
+        decoder = json.JSONDecoder()
+        candidates = []
+        while remaining.startswith("{"):
+            try:
+                candidate, end = decoder.raw_decode(remaining)
+            except ValueError:
+                break
+            candidates.append(candidate)
+            remaining = remaining[end:].lstrip()
+            if not remaining.startswith(","):
+                break
+            remaining = remaining[1:].lstrip()
+        return candidates
 
 
 def _normalize_answer(value: str | None) -> str | None:
@@ -1064,11 +1092,10 @@ async def generate_quiz(
 
     # Build numbered '[Source N] (Section: ...) (Page ...)' blocks
     source_blocks = []
-    for idx, (chunk, _sim) in enumerate(chunks_with_sim, start=1):
+    for chunk, _sim in chunks_with_sim:
         heading = f" (Section: {chunk.section_heading})" if chunk.section_heading else ""
         page = f" (Page {chunk.page_number})" if chunk.page_number else ""
-        source_blocks.append(f"[Source {idx}]{heading}{page}\n{chunk.text}")
-    content = "\n\n".join(source_blocks)[:6000]
+        source_blocks.append(f"{heading[:160]}{page}\n{chunk.text[:850]}")
 
     # Existing question payloads for duplicate checking and avoid block
     existing_payloads = load_existing_question_payloads(db, class_id, limit=200)
@@ -1094,14 +1121,6 @@ async def generate_quiz(
     all_existing_texts = same_chapter_texts + [
         p["question_text"] for p in existing_payloads if p["question_text"] not in same_chapter_texts
     ]
-    avoid_block = build_avoid_block(all_existing_texts, max_items=15)
-
-    request_candidates_count = max(num_questions + 3, int(num_questions * 1.5))
-    prompt = QUIZ_GENERATION_PROMPT_V2.format(
-        n=request_candidates_count,
-        content=content,
-        avoid_block=avoid_block,
-    )
     purpose_instruction = {
         "check_understanding": "Check students' understanding of key concepts and reasoning.",
         "reteach": "Target common misunderstandings and distinguish correct reasoning from plausible errors.",
@@ -1114,40 +1133,57 @@ async def generate_quiz(
         purpose_instruction,
     ]
     focus_instructions = " ".join(instruction for instruction in focus if instruction)
-    if focus_instructions:
-        prompt = f"{focus_instructions}\n\n{prompt}"
-
     provider, model_idx = rag_service.get_llm_provider("assessment_draft")
-    logger.info("Calling LLM for standard quiz (%d requested candidates)...", request_candidates_count)
-
-    raw_output = None
-    parsed: list[dict[str, Any]] | None = None
-    for attempt in range(2):
-        raw_output = await provider.generate(prompt, max_tokens=3000)
-        try:
-            parsed = _extract_json_array(raw_output)
-            break
-        except (ValueError, json.JSONDecodeError) as e:
-            logger.warning("Attempt %d produced unparseable JSON: %s", attempt + 1, e)
-            prompt = prompt + "\n\nIMPORTANT: respond with ONLY the JSON array, no preamble, no markdown."
-
-    if parsed is None or not isinstance(parsed, list):
-        raise ValueError(
-            f"LLM failed to produce valid JSON after retries. Last output: {raw_output[:300] if raw_output else 'none'}"
-        )
-
-
-    tokens_used = rag_service.estimate_tokens(prompt) + rag_service.estimate_tokens(raw_output or "")
-    logger.info("Parsed %d candidate questions, ~%d tokens used", len(parsed), tokens_used)
-
     accepted_pairs: list[tuple[dict[str, Any], Chunk, str, str | None, uuid.UUID | None]] = []
     accepted_payloads: list[dict[str, Any]] = []
     rejection_counts: dict[str, int] = {}
     distinct_reasons: list[str] = []
 
-    for item in parsed:
-        if not isinstance(item, dict):
-            continue
+    candidate_count = 0
+    capacity_limited = False
+
+    async def candidates():
+        nonlocal capacity_limited
+        deadline = monotonic() + 95
+        batch_size = 7
+        for batch_number in range((num_questions + batch_size - 1) // batch_size + 1):
+            remaining = num_questions - len(accepted_pairs)
+            if remaining <= 0:
+                return
+            count = min(batch_size, remaining) + 1
+            source_count = min(3, len(source_blocks))
+            offset = (batch_number * source_count) % len(source_blocks)
+            source_indexes = [(offset + step) % len(source_blocks) for step in range(source_count)]
+            batch_sources = {position: chunks_with_sim[index] for position, index in enumerate(source_indexes, start=1)}
+            content = "\n\n".join(
+                f"[Source {position}]{source_blocks[index]}" for position, index in enumerate(source_indexes, start=1)
+            )
+            recent_questions = [item["question_text"] for item in reversed(accepted_payloads)]
+            prompt = QUIZ_GENERATION_PROMPT_V2.format(
+                n=count, content=content, avoid_block=build_avoid_block(recent_questions + all_existing_texts, max_items=10),
+            )
+            if focus_instructions:
+                prompt = f"{focus_instructions}\n\n{prompt}"
+            try:
+                async with asyncio.timeout(max(0, deadline - monotonic())):
+                    raw = await provider.generate(prompt, max_tokens=350 + 220 * count)
+            except (ModelCapacityError, TimeoutError) as exc:
+                if not accepted_pairs:
+                    if isinstance(exc, TimeoutError):
+                        raise ModelCapacityError() from exc
+                    raise
+                capacity_limited = True
+                return
+            batch = _read_quiz_batch(raw)
+            if not batch:
+                logger.warning("Quiz generation returned an incomplete or invalid batch.")
+                continue
+            for item in batch[:count]:
+                if isinstance(item, dict):
+                    yield item, getattr(provider, "last_model_index", model_idx), batch_sources
+
+    async for item, used_model, batch_sources in candidates():
+        candidate_count += 1
         raw_q_text = str(item.get("question_text") or item.get("question") or "").strip()
         payload_dict = {
             "question_text": raw_q_text,
@@ -1188,13 +1224,12 @@ async def generate_quiz(
         # 3. Supporting chunk selection
         assigned_chunk: Chunk | None = None
         c_idx = item.get("chunk_index")
-        if isinstance(c_idx, int) and 1 <= c_idx <= len(chunks_with_sim):
-            candidate_chunk = chunks_with_sim[c_idx - 1][0]
-            assigned_chunk = candidate_chunk
+        if isinstance(c_idx, int) and c_idx in batch_sources:
+            assigned_chunk = batch_sources[c_idx][0]
 
         if not assigned_chunk:
             assigned_chunk = _find_best_supporting_chunk(
-                validated["question_text"], validated.get("explanation") or "", chunks_with_sim
+                validated["question_text"], validated.get("explanation") or "", list(batch_sources.values())
             )
 
         # 4. Resolve topic
@@ -1219,7 +1254,10 @@ async def generate_quiz(
         bloom_level = calibrate_bloom_level(
             item.get("bloom_level"), validated["question_text"], validated["difficulty"]
         )
-        validated["chunk_index"] = item.get("chunk_index")
+        validated["chunk_index"] = next(
+            (position for position, (chunk, _) in batch_sources.items() if assigned_chunk is chunk), None,
+        )
+        validated["model_index"] = used_model
 
         accepted_pairs.append((validated, assigned_chunk, bloom_level, detected_topic, topic_id))
         accepted_payloads.append(validated)
@@ -1229,14 +1267,14 @@ async def generate_quiz(
     total_rejected = sum(rejection_counts.values())
     logger.info(
         "generate_quiz results: requested=%d candidates=%d accepted=%d rejected=%d breakdown=%s",
-        num_questions, len(parsed), len(accepted_pairs), total_rejected, rejection_counts,
+        num_questions, candidate_count, len(accepted_pairs), total_rejected, rejection_counts,
     )
 
     if not accepted_pairs:
         top_reasons = "; ".join(distinct_reasons[:3])
         raise ValueError(
             f"No valid questions could be generated from the curriculum content. "
-            f"Candidates evaluated: {len(parsed)}. Failure details: {top_reasons}"
+            f"Candidates evaluated: {candidate_count}. Failure details: {top_reasons}"
         )
 
     try:
@@ -1274,7 +1312,7 @@ async def generate_quiz(
             provenance_dict = {
                 "generator": "standard",
                 "prompt_version": "v2",
-                "model_index": model_idx,
+                "model_index": q_data["model_index"],
                 "bloom_level": effective_bloom,
                 "chunk_index": valid_chunk_idx,
                 "validation": {
@@ -1333,6 +1371,7 @@ async def generate_quiz(
 
     setattr(quiz, "_requested_count", num_questions)
     setattr(quiz, "_rejected_count", total_rejected)
+    setattr(quiz, "_capacity_limited", capacity_limited)
     logger.info("Quiz %s created with %d validated questions", quiz.id, len(accepted_pairs))
     return quiz
 
@@ -1391,7 +1430,7 @@ async def regenerate_question(
     raw_output = None
     parsed: list[dict[str, Any]] | None = None
     for attempt in range(2):
-        raw_output = await provider.generate(prompt, max_tokens=3000)
+        raw_output = await provider.generate(prompt, max_tokens=850)
         try:
             parsed = _extract_json_array(raw_output)
             break
@@ -1482,7 +1521,7 @@ async def regenerate_question(
         provenance_dict = {
             "generator": "standard-regenerated",
             "prompt_version": "v2",
-            "model_index": model_idx,
+            "model_index": getattr(provider, "last_model_index", model_idx),
             "bloom_level": effective_bloom,
             "chunk_index": 1,
             "validation": {
@@ -1726,7 +1765,13 @@ async def generate_topic_quiz(
                 for candidate in parsed
             )
         )
-        replacement_output = await provider.generate(replacement_prompt, max_tokens=2500)
+        try:
+            replacement_output = await provider.generate(replacement_prompt, max_tokens=min(2500, 350 + 220 * replacement_count))
+        except ModelCapacityError:
+            if not parsed:
+                raise
+            logger.info("Topic quiz capacity limited; continuing with existing candidates.")
+            replacement_output = "[]"
         prompt_inputs.append(replacement_prompt)
         output_texts.append(replacement_output)
         try:

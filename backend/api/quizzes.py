@@ -301,6 +301,7 @@ async def generate_quiz(
         "status": quiz.status.value,
         "requested_count": getattr(quiz, "_requested_count", payload.num_questions),
         "rejected_count": getattr(quiz, "_rejected_count", 0),
+        "capacity_limited": getattr(quiz, "_capacity_limited", False),
     }
 
 

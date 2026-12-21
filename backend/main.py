@@ -68,7 +68,10 @@ app = FastAPI(
 
 @app.exception_handler(ModelCapacityError)
 async def model_capacity_error(_request, exc: ModelCapacityError):
-    return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": str(exc.retry_after)})
+    return JSONResponse(
+        {"detail": str(exc), "code": "ai_capacity"}, status_code=503,
+        headers={"Retry-After": str(exc.retry_after_seconds)},
+    )
 
 
 @app.middleware("http")
@@ -94,7 +97,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-SHA256-Checksum"],
+    expose_headers=["X-Request-ID", "X-SHA256-Checksum", "Retry-After"],
 )
 # TrailingSlashMiddleware is added last so it becomes the *outermost* layer.
 # Starlette builds the stack in reverse-add order, meaning the last
@@ -142,8 +145,8 @@ def health_check():
     except Exception:  # noqa: BLE001
         logger.warning("Readiness dependency check failed (database=%s, vector=%s, schema=%s)", db_status, vector_status, schema_status)
 
-    if settings.is_production or settings.llm_provider.lower() == "groq":
-        llm_status = "configured" if settings.groq_api_key else "missing_api_key"
+    if settings.llm_provider.lower() == "groq":
+        llm_status = "configured" if settings.groq_api_key or settings.llm_ollama_fallback_model else "missing_api_key"
     else:
         llm_status = "configured"
 

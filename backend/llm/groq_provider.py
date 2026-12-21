@@ -1,9 +1,10 @@
 from collections.abc import AsyncIterator
+from functools import cached_property
 
 from groq import AsyncGroq
 
 from backend.core.config import get_settings
-from backend.llm.base import LLMProvider, reported_tokens
+from backend.llm.base import LLMProvider, ProviderUnavailable, reported_tokens
 
 
 class GroqProvider(LLMProvider):
@@ -11,7 +12,16 @@ class GroqProvider(LLMProvider):
         settings = get_settings()
         self.model_name = model_name or settings.groq_primary_model
         self.reasoning = reasoning
-        self.client = AsyncGroq(api_key=api_key or settings.groq_api_key or "dummy_key", max_retries=0)
+        self._api_key = api_key or settings.groq_api_key
+
+    @cached_property
+    def client(self) -> AsyncGroq:
+        if not self._api_key:
+            raise ProviderUnavailable("Groq API key is missing.")
+        try:
+            return AsyncGroq(api_key=self._api_key, max_retries=0)
+        except ImportError as exc:
+            raise ProviderUnavailable("Groq transport could not be initialized.") from exc
 
     def _options(self, prompt: str, system: str) -> dict:
         messages = [{"role": "system", "content": system}] if system else []
