@@ -107,8 +107,8 @@ function QuizReviewInner() {
           title="Create a class first"
           description="Quizzes are generated from a class's course material."
           action={
-            <Link href="/upload" className="font-mono text-xs uppercase tracking-[0.06em] text-accent-red hover:underline">
-              Go to Curriculum
+            <Link href="/classes" className="font-mono text-xs uppercase tracking-[0.06em] text-accent-red hover:underline">
+              Go to Classes
             </Link>
           }
         />

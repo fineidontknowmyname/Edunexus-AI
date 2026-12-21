@@ -103,7 +103,7 @@ export default function OverviewPage() {
           icon={<School className="h-5 w-5" />}
           title="You don't have any classes yet"
           description="Create a class and upload your first syllabus chapter. Students can then enroll and learn with the grounded AI tutor."
-          action={<ButtonLink href="/upload" variant="primary">Create a class →</ButtonLink>}
+          action={<ButtonLink href="/classes" variant="primary">Create a class →</ButtonLink>}
         />
       </PageContainer>
     );

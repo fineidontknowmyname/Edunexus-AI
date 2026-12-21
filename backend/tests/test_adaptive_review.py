@@ -4,15 +4,16 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, Response
+import pytest
+from fastapi import BackgroundTasks, HTTPException, Response
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.api import progress, quizzes
+from backend.api import classes, progress, quizzes
 from backend.core.tracking_constants import TOPIC_REVIEW_DUE_DAYS
-from backend.models.db import Class, Misconception, Quiz, QuizAttempt, ReviewStatus, TopicMastery
-from backend.models.schemas import QuizAttemptCreate
-from backend.services import context_service, progress_service
+from backend.models.db import Class, ClassEnrollment, Misconception, Quiz, QuizAttempt, QuizQuestion, ReviewStatus, TopicMastery, User
+from backend.models.schemas import AssessmentDraftSave, QuizAttemptCreate
+from backend.services import context_service, progress_service, recommendation_service
 from backend.services.routing_service import ADVANCE, REINFORCE, _label, review_due_at
 
 
@@ -125,3 +126,87 @@ def test_class_recommendation_refreshes_after_scored_quiz_evidence(monkeypatch):
         assert [attempt["attempt_id"] for attempt in evidence] == [str(second.id), str(first.id)]
         assert [(attempt["score"], attempt["assistance"]) for attempt in evidence] == [(1, "reported_unassisted"), (.5, "reported_used")]
         assert all("questions" not in attempt for attempt in evidence)
+
+
+def test_timed_draft_survives_resume_and_submission_is_idempotent(monkeypatch):
+    engine = create_engine("sqlite://")
+    for model in (User, Class, ClassEnrollment, Quiz, QuizQuestion, QuizAttempt):
+        model.__table__.create(engine)
+    graded = []
+
+    async def score(*_args, **_kwargs):
+        graded.append(True)
+        return {"score": 100.0, "topic_scores": {}, "results": []}
+
+    monkeypatch.setattr(quizzes.quiz_service, "score_attempt", score)
+    monkeypatch.setattr(quizzes.quiz_service, "build_answer_rows", lambda **_: [])
+    monkeypatch.setattr(quizzes.progress_service, "update_mastery_after_attempt", lambda *_, **__: {})
+    monkeypatch.setattr(quizzes.evidence_service, "update_engagement", lambda *_, **__: None)
+    monkeypatch.setattr(recommendation_service, "link_quiz_attempt_to_recommendations", lambda *_, **__: None)
+    with Session(engine) as db:
+        educator = User(full_name="Educator", email="educator@example.test", hashed_password="unused", role="educator")
+        student = User(full_name="Learner", email="student@example.test", hashed_password="unused")
+        peer = User(full_name="Peer", email="peer@example.test", hashed_password="unused")
+        db.add_all([educator, student, peer])
+        db.flush()
+        classroom = Class(name="Systems", educator_id=educator.id, join_code="SYSTEMS")
+        db.add(classroom)
+        db.flush()
+        db.add_all([ClassEnrollment(class_id=classroom.id, student_id=user.id) for user in (student, peer)])
+        quiz = Quiz(
+            class_id=classroom.id, title="Timed quiz", status=ReviewStatus.approved,
+            created_by_id=educator.id, time_limit_minutes=10,
+        )
+        db.add(quiz)
+        db.flush()
+        question = QuizQuestion(
+            quiz_id=quiz.id, question_order=1, question_text="Which option?",
+            options='["A", "B"]', correct_answer="A", status=ReviewStatus.approved, topic="Scheduling",
+        )
+        db.add(question)
+        db.commit()
+
+        roster = classes.class_roster(str(classroom.id), db, educator, None, Response())
+        assert [item["name"] for item in roster] == ["Learner", "Peer"]
+        with pytest.raises(HTTPException) as rejected_roster:
+            classes.class_roster(str(classroom.id), db, peer, None, Response())
+        assert rejected_roster.value.status_code == 404
+
+        start = quizzes.start_controlled_attempt(str(quiz.id), db, student, None, Response())
+        attempt_id = UUID(start["attempt_id"])
+        assert start["draft"] == {"answers": {}, "revision": 0, "saved_at": None}
+        assert "correct_answer" not in start["questions"][0]
+
+        def save(answer, revision, actor=student):
+            payload = AssessmentDraftSave(answers={question.id: answer}, revision=revision)
+            return quizzes.save_assessment_draft(str(quiz.id), attempt_id, payload, db, actor, None, Response())
+
+        saved = save("A", 0)
+        assert saved["revision"] == 1 and saved["saved_at"]
+        assert save("A", 0) == saved
+        with pytest.raises(HTTPException) as stale:
+            save("B", 0)
+        assert stale.value.status_code == 409
+        with pytest.raises(HTTPException) as other_student:
+            save("B", 1, peer)
+        assert other_student.value.status_code == 404
+
+        with Session(engine) as reopened:
+            resumed = quizzes.start_controlled_attempt(str(quiz.id), reopened, student, None, Response())
+        assert resumed["attempt_id"] == str(attempt_id) and resumed["deadline_at"] == start["deadline_at"]
+        assert resumed["draft"] == saved
+
+        def submit(revision):
+            payload = QuizAttemptCreate(attempt_id=attempt_id, answers={str(question.id): "A"}, draft_revision=revision)
+            return asyncio.run(quizzes.submit_attempt(str(quiz.id), payload, db, student, None, BackgroundTasks()))
+
+        with pytest.raises(HTTPException) as stale_submit:
+            submit(0)
+        assert stale_submit.value.status_code == 409
+        assert submit(1)["attempt_id"] == str(attempt_id)
+        assert submit(1) == {"attempt_id": str(attempt_id)}
+        assert graded == [True]
+        assert db.get(QuizAttempt, attempt_id).draft_answers is None
+        assert quizzes.start_controlled_attempt(str(quiz.id), db, student, None, Response()) == {
+            "completed": True, "attempt_id": str(attempt_id),
+        }

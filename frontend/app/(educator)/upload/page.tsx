@@ -1,16 +1,18 @@
 "use client";
 
 import { DragEvent, FormEvent, Suspense, useEffect, useRef, useState } from "react";
-import { FileText, FileUp, Loader2, Plus, School, Trash2, UploadCloud } from "lucide-react";
+import { FileText, FileUp, Loader2, School, Trash2, UploadCloud } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useApi } from "../../lib/hooks/useApi";
 import { useClassParam, useClasses } from "../../lib/hooks/useClasses";
+import { useAuth } from "../../lib/hooks/useAuth";
 import { UPLOAD_MAX_BYTES } from "../../lib/constants";
 import { formatBytes, formatRelative } from "../../lib/format";
-import type { ClassRow, DocumentRow, Subject, UploadJobResponse } from "../../lib/types";
+import type { ClassRow, DocumentRow, Subject, TopicGraphResponse, UploadJobResponse } from "../../lib/types";
 import { Card, CardHeader } from "../../components/ui/Card";
-import { Input, Select } from "../../components/ui/Input";
-import { Button } from "../../components/ui/Button";
+import { Input } from "../../components/ui/Input";
+import { Button, ButtonLink } from "../../components/ui/Button";
 import { Alert, EmptyState, ErrorState, PageSkeleton, SkeletonText } from "../../components/ui/Feedback";
 import { ConfirmDialog } from "../../components/ui/Modal";
 import { PageContainer, PageHeader } from "../../components/ui/PageHeader";
@@ -18,6 +20,7 @@ import { ClassPicker } from "../../components/layout/ClassPicker";
 import { DocumentStatusBadge } from "../../components/educator/DocumentStatusBadge";
 import { CurriculumReviewDialog } from "../../components/educator/CurriculumReviewDialog";
 import { SyllabusChecklist } from "../../components/progress/SyllabusChecklist";
+import { SubjectWorkspace } from "../../components/subjects/SubjectWorkspace";
 import { cn } from "../../lib/cn";
 
 const ACCEPTED = [".pdf", ".docx", ".jpg", ".jpeg", ".png", ".pptx", ".txt"];
@@ -43,7 +46,7 @@ export default function UploadPage() {
 function UploadPageInner() {
   const classes = useClasses();
   const [classId, setClassId] = useClassParam(classes.data);
-  const subjects = useApi<Subject[]>("/subjects");
+  const tab = useSearchParams().get("tab") === "syllabus" ? "syllabus" : "materials";
 
   if (classes.error) {
     return (
@@ -68,81 +71,62 @@ function UploadPageInner() {
       <PageHeader
         eyebrow="[ 04 / CURRICULUM ]"
         title="Curriculum"
-        description="Upload chapters and notes. The tutor answers from these first, and quizzes are generated from them."
+        description={activeClass ? `Manage materials and syllabus for ${activeClass.name}.` : "Manage class materials and syllabus."}
         actions={<ClassPicker classes={classes.data} value={classId} onChange={setClassId} />}
       />
 
-      {classes.data.length === 0 ? (
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-          <EmptyState
-            icon={<School className="h-5 w-5" />}
-            title="Create your first class"
-            description="Classes group your students and their course material. Create one to start uploading."
-          />
-          <CreateClassCard subjects={subjects.data ?? []} onCreated={(c) => { classes.reload(); setClassId(c.id); }} />
-        </div>
-      ) : activeClass ? (
-        <ClassMaterials key={activeClass.id} activeClass={activeClass} subjects={subjects.data ?? []} onClassCreated={(c) => { classes.reload(); setClassId(c.id); }} />
-      ) : null}
+      {activeClass ? (
+        <>
+          <nav aria-label="Curriculum sections" className="flex flex-wrap gap-2">
+            <ButtonLink size="sm" variant={tab === "materials" ? "primary" : "outline"} aria-current={tab === "materials" ? "page" : undefined}
+              href={`/upload?class_id=${activeClass.id}`}>Materials</ButtonLink>
+            <ButtonLink size="sm" variant={tab === "syllabus" ? "primary" : "outline"} aria-current={tab === "syllabus" ? "page" : undefined}
+              href={`/upload?class_id=${activeClass.id}&tab=syllabus`}>Syllabus</ButtonLink>
+            <ButtonLink size="sm" variant="ghost" href="/subjects">Subject catalog</ButtonLink>
+          </nav>
+          {tab === "materials" ? <ClassMaterials key={activeClass.id} activeClass={activeClass} /> : (
+            <ClassSyllabus key={activeClass.id} classroom={activeClass} />
+          )}
+        </>
+      ) : <EmptyState icon={<School className="h-5 w-5" />} title="Create your first class"
+        description="Create a class before uploading material."
+        action={<ButtonLink href="/classes">Open classes</ButtonLink>} />}
     </PageContainer>
   );
 }
 
-function CreateClassCard({ subjects, onCreated }: { subjects: Subject[]; onCreated: (c: ClassRow) => void }) {
-  const [name, setName] = useState("");
-  const [subjectId, setSubjectId] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+function ClassSyllabus({ classroom }: { classroom: ClassRow }) {
+  const { user } = useAuth();
+  const subjects = useApi<Subject[]>(classroom.subject_id ? "/subjects" : null);
+  const subject = subjects.data?.find((item) => item.id === classroom.subject_id);
 
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const created = await apiFetch<ClassRow>("/classes/", {
-        method: "POST",
-        body: { name: name.trim(), subject_id: subjectId || subjects[0]?.id || null },
-      });
-      setName("");
-      onCreated(created);
-    } catch (err) {
-      setError(errorMessage(err, "Couldn't create the class."));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader icon={<Plus className="h-4 w-4" />} title="New class" />
-      <form onSubmit={handleCreate} className="flex flex-col gap-3">
-        <Input label="Class name" placeholder="e.g. OS Sem 5, Section A" value={name} onChange={(e) => setName(e.target.value)} required />
-        {subjects.length > 0 && (
-          <Select label="Subject" value={subjectId || subjects[0].id} onChange={(e) => setSubjectId(e.target.value)}>
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </Select>
-        )}
-        {error && <Alert tone="danger">{error}</Alert>}
-        <Button type="submit" variant="secondary" loading={saving} disabled={!name.trim()}>
-          Create class
-        </Button>
-      </form>
-    </Card>
-  );
+  if (!classroom.subject_id) return <EmptyState title="No subject linked" description="This class has no linked syllabus." />;
+  if (subjects.error) return <ErrorState message={subjects.error} onRetry={subjects.reload} />;
+  if (!subjects.data) return <SkeletonText lines={4} />;
+  if (!subject) return <EmptyState title="Subject unavailable" description="The linked subject is missing from the catalog." />;
+  return user?.id === subject.created_by ? (
+    <SubjectWorkspace key={subject.id} subject={subject} classId={classroom.id} />
+  ) : <SharedSyllabus subject={subject} />;
 }
 
-function ClassMaterials({
-  activeClass,
-  subjects,
-  onClassCreated,
-}: {
-  activeClass: ClassRow;
-  subjects: Subject[];
-  onClassCreated: (c: ClassRow) => void;
-}) {
+function SharedSyllabus({ subject }: { subject: Subject }) {
+  const graph = useApi<TopicGraphResponse>(`/subjects/${subject.id}/topic-graph`);
+  if (graph.error) return <ErrorState message={graph.error} onRetry={graph.reload} />;
+  if (!graph.data) return <SkeletonText lines={4} />;
+  return <Card>
+    <CardHeader title={subject.name} description="The subject owner manages this shared syllabus." />
+    {!graph.data.topics.length ? <p className="text-sm text-muted">No syllabus topics have been published.</p> : (
+      <ul className="divide-y divide-line">
+        {graph.data.topics.map((topic) => <li key={topic.topic} className="py-3">
+          <p className="font-medium">{topic.topic}</p>
+          {topic.description && <p className="text-sm text-muted">{topic.description}</p>}
+        </li>)}
+      </ul>
+    )}
+  </Card>;
+}
+
+function ClassMaterials({ activeClass }: { activeClass: ClassRow }) {
   const documents = useApi<DocumentRow[]>(`/documents/?class_id=${activeClass.id}`);
   const [pendingDelete, setPendingDelete] = useState<DocumentRow | null>(null);
   const [reviewing, setReviewing] = useState<DocumentRow | null>(null);
@@ -180,7 +164,6 @@ function ClassMaterials({
         <UploadCard activeClass={activeClass} onUploaded={reloadDocs} />
         <div className="flex flex-col gap-6">
           <SyllabusChecklist classId={activeClass.id} documents={documents.data ?? []} />
-          <CreateClassCard subjects={subjects} onCreated={onClassCreated} />
         </div>
       </div>
 

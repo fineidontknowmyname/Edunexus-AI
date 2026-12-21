@@ -272,6 +272,13 @@ export interface QuizDetail {
   time_limit_minutes?: number;
   attempt_id?: string;
   deadline_at?: string;
+  draft?: AssessmentDraft;
+}
+
+export interface AssessmentDraft {
+  answers: Record<string, string | string[]>;
+  revision: number;
+  saved_at: string | null;
 }
 
 export interface QuizAttemptSummary {

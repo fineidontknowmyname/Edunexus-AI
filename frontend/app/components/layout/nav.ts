@@ -1,6 +1,5 @@
 import {
   BarChart3,
-  BookOpen,
   ClipboardCheck,
   FileUp,
   Home,
@@ -10,6 +9,7 @@ import {
   Route,
   TrendingUp,
   UserRound,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import type { UserRole } from "../../lib/types";
@@ -50,6 +50,7 @@ export const EDUCATOR_SECTIONS: NavSection[] = [
     title: "Teaching",
     items: [
       { href: "/overview", label: "Overview", icon: LayoutDashboard },
+      { href: "/classes", label: "Classes", icon: Users },
       { href: "/insights", label: "Class insights", icon: BarChart3, match: ["/students"] },
       { href: "/quiz-review", label: "Quiz review", icon: ClipboardCheck },
     ],
@@ -57,8 +58,7 @@ export const EDUCATOR_SECTIONS: NavSection[] = [
   {
     title: "Curriculum",
     items: [
-      { href: "/upload", label: "Curriculum upload", icon: FileUp },
-      { href: "/subjects", label: "Subjects", icon: BookOpen },
+      { href: "/upload", label: "Materials & syllabus", icon: FileUp, match: ["/subjects"] },
       { href: "/profile", label: "Profile & Settings", icon: UserRound },
     ],
   },
@@ -66,10 +66,10 @@ export const EDUCATOR_SECTIONS: NavSection[] = [
 
 export const EDUCATOR_NAV: NavItem[] = [
   { href: "/overview", label: "Overview", icon: LayoutDashboard },
+  { href: "/classes", label: "Classes", icon: Users },
   { href: "/insights", label: "Class insights", icon: BarChart3, match: ["/students"] },
   { href: "/quiz-review", label: "Quiz review", icon: ClipboardCheck },
-  { href: "/upload", label: "Curriculum upload", icon: FileUp },
-  { href: "/subjects", label: "Subjects", icon: BookOpen },
+  { href: "/upload", label: "Curriculum", icon: FileUp, match: ["/subjects"] },
 ];
 
 export const STUDENT_NAV: NavItem[] = [

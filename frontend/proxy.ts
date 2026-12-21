@@ -5,7 +5,7 @@ const REFRESH_HINT_COOKIE = "edunexus_csrf";
 const ROLE_COOKIE = "edunexus_role";
 
 const PUBLIC_PATHS = ["/login", "/register"];
-const EDUCATOR_PREFIXES = ["/overview", "/subjects", "/upload", "/insights", "/quiz-review", "/students"];
+const EDUCATOR_PREFIXES = ["/overview", "/classes", "/subjects", "/upload", "/insights", "/quiz-review", "/students"];
 const STUDENT_PREFIXES = ["/home", "/chat", "/path", "/progress", "/quiz"];
 
 function homeFor(role: string | undefined) {

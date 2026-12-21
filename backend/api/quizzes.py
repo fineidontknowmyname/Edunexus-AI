@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from time import perf_counter
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1201,6 +1201,7 @@ def start_controlled_attempt(
     db: DbDep,
     current_user: CurrentUser,
     _student: Annotated[None, RequireStudent],
+    response: Response,
 ):
     quiz = access.enrolled_quiz(db, quiz_id, current_user)
     db.query(User.id).filter(User.id == current_user.id).with_for_update().one()
@@ -1208,13 +1209,14 @@ def start_controlled_attempt(
     if quiz.status != ReviewStatus.approved or not quiz.time_limit_minutes or quiz.time_limit_minutes < 1:
         raise HTTPException(status_code=409, detail="A timed attempt is unavailable for this quiz.")
     now = datetime.utcnow()
+    response.headers["Cache-Control"] = "no-store"
     attempt = db.query(QuizAttempt).filter(
         QuizAttempt.quiz_id == quiz.id, QuizAttempt.student_id == current_user.id,
         QuizAttempt.deadline_at.is_not(None),
-    ).first()
+    ).with_for_update().first()
     if attempt is not None:
         if attempt.completed:
-            raise HTTPException(status_code=409, detail="You already submitted this timed assessment.")
+            return {"completed": True, "attempt_id": str(attempt.id)}
         if attempt.deadline_at <= now:
             raise HTTPException(status_code=410, detail="The timed assessment has expired.")
     else:
@@ -1232,17 +1234,61 @@ def start_controlled_attempt(
         db.add(attempt)
         db.flush()
     snapshot = attempt.assessment_snapshot
-    response = {
+    payload = {
         "id": snapshot["id"], "title": snapshot["title"], "class_id": snapshot["class_id"],
         "attempt_id": str(attempt.id), "deadline_at": attempt.deadline_at.isoformat() + "Z",
         "time_limit_minutes": quiz.time_limit_minutes,
+        "draft": _draft_payload(attempt),
         "questions": [
             {key: item[key] for key in ("id", "question_text", "options", "question_type", "question_order", "points", "topic", "difficulty")}
             for item in snapshot["questions"]
         ],
     }
     db.commit()
-    return response
+    return payload
+
+
+def _draft_payload(attempt: QuizAttempt) -> dict:
+    return {
+        "answers": attempt.draft_answers or {},
+        "revision": attempt.draft_revision or 0,
+        "saved_at": attempt.draft_saved_at.isoformat() + "Z" if attempt.draft_saved_at else None,
+    }
+
+
+def _locked_timed_draft(db: Session, quiz_id: str, attempt_id: uuid.UUID, student: User) -> QuizAttempt:
+    quiz = access.enrolled_quiz(db, quiz_id, student)
+    attempt = db.get(QuizAttempt, attempt_id, with_for_update=True)
+    if not attempt or attempt.student_id != student.id or attempt.quiz_id != quiz.id or attempt.deadline_at is None:
+        raise HTTPException(status_code=404, detail="Timed attempt not found.")
+    if attempt.completed:
+        raise HTTPException(status_code=409, detail="This assessment has already been submitted.")
+    if attempt.deadline_at <= datetime.utcnow():
+        raise HTTPException(status_code=410, detail="The timed assessment has expired.")
+    return attempt
+
+
+@router.put("/{quiz_id}/attempts/{attempt_id}/draft")
+def save_assessment_draft(
+    quiz_id: str, attempt_id: uuid.UUID, payload: schemas.AssessmentDraftSave, db: DbDep,
+    current_user: CurrentUser, _student: Annotated[None, RequireStudent], response: Response,
+):
+    attempt = _locked_timed_draft(db, quiz_id, attempt_id, current_user)
+    response.headers["Cache-Control"] = "no-store"
+    answers = {str(question_id): value for question_id, value in payload.answers.items()}
+    ids = {str(item["id"]) for item in attempt.assessment_snapshot["questions"]}
+    if not ids.issuperset(answers):
+        raise HTTPException(status_code=400, detail="Draft includes a question outside this timed attempt.")
+    if answers == (attempt.draft_answers or {}):
+        return _draft_payload(attempt)
+    if payload.revision != (attempt.draft_revision or 0):
+        raise HTTPException(status_code=409, detail="A newer draft is available. Reload the saved answers before making changes.")
+    attempt.draft_answers = answers
+    attempt.draft_revision = payload.revision + 1
+    attempt.draft_saved_at = datetime.utcnow()
+    draft = _draft_payload(attempt)
+    db.commit()
+    return draft
 
 
 def _claim_submission(db: Session, quiz: Quiz, student: User, answers_json: str) -> QuizAttempt:
@@ -1326,6 +1372,8 @@ async def submit_attempt(
             return {"attempt_id": str(attempt.id)}
         if attempt.deadline_at <= datetime.utcnow():
             raise HTTPException(status_code=410, detail="The timed assessment has expired.")
+        if payload.draft_revision is not None and payload.draft_revision != (attempt.draft_revision or 0):
+            raise HTTPException(status_code=409, detail="A newer draft is available. Reload the saved answers before submitting.")
         snapshot = attempt.assessment_snapshot
         questions = _scoring_questions(snapshot)
     else:
@@ -1385,6 +1433,8 @@ async def submit_attempt(
         attempt.max_points = float(max_p) if max_p is not None else None
         attempt.completed = True
         attempt.completed_at = datetime.utcnow()
+        attempt.draft_answers = None
+        attempt.draft_saved_at = None
 
         answer_rows = quiz_service.build_answer_rows(
             attempt_id=str(attempt.id),

@@ -1,6 +1,6 @@
 from datetime import datetime
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -579,6 +579,15 @@ class QuizAttemptCreate(BaseModel):
     attempt_id: UUID | None = None
     assistance_used: bool | None = None
     submission_key: UUID | None = None
+    draft_revision: int | None = Field(default=None, ge=0)
+
+
+DraftOption = Annotated[str, Field(max_length=4000)]
+
+
+class AssessmentDraftSave(BaseModel):
+    revision: int = Field(ge=0)
+    answers: dict[UUID, DraftOption | Annotated[list[DraftOption], Field(max_length=64)]] = Field(max_length=200)
 
 
 class QuizAttemptRead(_OrmBase):

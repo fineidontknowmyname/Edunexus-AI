@@ -5,20 +5,21 @@ from fastapi import BackgroundTasks, HTTPException
 
 from backend.api.quizzes import submit_attempt
 from backend.models import schemas
-from backend.models.db import ReviewStatus, UserRole
+from backend.models.db import Quiz, QuizQuestion, ReviewStatus, UserRole
 
 
 @pytest.fixture
 def mock_quiz():
     q1_id = uuid.uuid4()
     q2_id = uuid.uuid4()
-    q1 = MagicMock(id=q1_id)
-    q2 = MagicMock(id=q2_id)
-    quiz = MagicMock(
+    q1 = QuizQuestion(id=q1_id, status=ReviewStatus.approved, topic="Topic 1", options='["Option A","Option B"]')
+    q2 = QuizQuestion(id=q2_id, status=ReviewStatus.approved, topic="Topic 1", options='["Option A","Option B"]')
+    quiz = Quiz(
         id=uuid.uuid4(),
         class_id=uuid.uuid4(),
         status=ReviewStatus.approved,
         questions=[q1, q2],
+        passing_percentage=70,
     )
     return quiz, [q1_id, q2_id]
 

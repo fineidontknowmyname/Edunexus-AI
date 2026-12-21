@@ -619,6 +619,9 @@ class QuizAttempt(Base):
     deadline_at = Column(DateTime, nullable=True)
     assessment_snapshot = Column(JSON, nullable=True)
     submission_key = Column(UUID(as_uuid=True), nullable=True)
+    draft_answers = Column(JSON, nullable=True)
+    draft_revision = Column(Integer, server_default="0", nullable=False)
+    draft_saved_at = Column(DateTime, nullable=True)
 
     student_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id"), nullable=False)

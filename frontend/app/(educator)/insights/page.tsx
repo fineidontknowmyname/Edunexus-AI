@@ -83,7 +83,7 @@ function InsightsInner() {
           icon={<BarChart3 className="h-5 w-5" />}
           title="No classes yet"
           description="Create a class and upload material to start seeing insights."
-          action={<Link href="/upload" className="font-mono text-xs uppercase tracking-[0.06em] text-accent-red hover:underline">Create a class</Link>}
+          action={<Link href="/classes" className="font-mono text-xs uppercase tracking-[0.06em] text-accent-red hover:underline">Create a class</Link>}
         />
       ) : (
         <ClassInsights key={activeClass.id} activeClass={activeClass} />

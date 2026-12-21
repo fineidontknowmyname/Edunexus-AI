@@ -205,9 +205,10 @@ def list_unclassified(
     db: DbDep,
     current_user: CurrentUser,
     _educator: Annotated[None, RequireEducator],
+    class_id: str | None = None,
 ):
     subject = access.existing_subject(db, subject_id)
-    rows = (
+    query = (
         db.query(Chunk, Document.title)
         .join(Document, Chunk.document_id == Document.id)
         .join(Class, Document.class_id == Class.id)
@@ -217,7 +218,12 @@ def list_unclassified(
             Document.deleted == False,  # noqa: E712
             Class.educator_id == current_user.id,
         )
-        .order_by(Document.title, Chunk.chunk_index)
+    )
+    if class_id is not None:
+        classroom = access.owned_class(db, class_id, current_user)
+        query = query.filter(Class.id == classroom.id)
+    rows = (
+        query.order_by(Document.title, Chunk.chunk_index)
         .limit(500)
         .all()
     )

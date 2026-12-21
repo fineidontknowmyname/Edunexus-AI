@@ -141,6 +141,7 @@ def health_check():
             schema_status = "unavailable"
             conn.execute(text("SELECT timezone FROM users LIMIT 0"))
             conn.execute(text("SELECT available_at FROM ingestion_jobs LIMIT 0"))
+            conn.execute(text("SELECT draft_revision FROM quiz_attempts LIMIT 0"))
             schema_status = "ok"
     except Exception:  # noqa: BLE001
         logger.warning("Readiness dependency check failed (database=%s, vector=%s, schema=%s)", db_status, vector_status, schema_status)

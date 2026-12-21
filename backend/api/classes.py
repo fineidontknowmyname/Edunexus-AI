@@ -11,7 +11,7 @@ from backend.api import access
 from backend.api.dependencies import CurrentUser, RequireEducator, RequireStudent
 from backend.core.database import get_db
 from backend.models import schemas
-from backend.models.db import Class, ClassContext, ClassEnrollment
+from backend.models.db import Class, ClassContext, ClassEnrollment, User
 
 router = APIRouter(prefix="/classes", tags=["classes"])
 
@@ -228,6 +228,23 @@ def leave_class(
 
 
 # ── Class curation topics (dynamically derived from approved syllabus) ────────
+
+@router.get("/{class_id}/roster")
+def class_roster(
+    class_id: str, db: DbDep, current_user: CurrentUser,
+    _educator: Annotated[None, RequireEducator], response: Response,
+):
+    classroom = access.owned_class(db, class_id, current_user)
+    response.headers["Cache-Control"] = "no-store"
+    rows = (
+        db.query(User.id, User.full_name, User.email, ClassEnrollment.enrolled_at)
+        .join(ClassEnrollment, ClassEnrollment.student_id == User.id)
+        .filter(ClassEnrollment.class_id == classroom.id)
+        .order_by(User.full_name, User.id)
+        .all()
+    )
+    return [{"id": str(row.id), "name": row.full_name, "email": row.email, "enrolled_at": row.enrolled_at} for row in rows]
+
 
 @router.get("/{class_id}/curation-topics")
 def get_class_curation_topics(

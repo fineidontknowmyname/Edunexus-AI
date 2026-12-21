@@ -74,7 +74,10 @@ def test_t2_atomic_submission_commit_and_rollback():
         quiz_id = uuid.uuid4()
         class_id = uuid.uuid4()
         user = User(id=student_id, role=UserRole.student)
-        q1 = QuizQuestion(id=uuid.uuid4(), points=1.0)
+        q1 = QuizQuestion(
+            id=uuid.uuid4(), points=1.0, status=ReviewStatus.approved, topic="OS",
+            options='["Option A","Option B"]', correct_answer="Option A", question_type="single_choice",
+        )
         quiz = Quiz(
             id=quiz_id,
             title="Atomicity Test Quiz",
@@ -139,7 +142,7 @@ def test_t2_atomic_submission_commit_and_rollback():
                 await submit_attempt(str(quiz_id), payload, mock_db, user, None, bg)
 
             assert exc_info.value.status_code == 500
-            assert "Quiz scoring or saving failed" in exc_info.value.detail
+            assert exc_info.value.detail == "Could not save this attempt. Please try again."
             assert mock_db.commit.call_count == 0
             assert mock_db.rollback.call_count >= 1
 

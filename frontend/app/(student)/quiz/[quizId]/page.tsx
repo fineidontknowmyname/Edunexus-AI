@@ -1,13 +1,14 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { CheckCircle2, ListChecks, Lock, Send } from "lucide-react";
 import { apiFetch, ApiError, errorMessage } from "../../../lib/api";
 import { useApi } from "../../../lib/hooks/useApi";
 import { useClasses } from "../../../lib/hooks/useClasses";
-import type { QuizAttemptResult, QuizDetail } from "../../../lib/types";
+import { formatDateTime } from "../../../lib/format";
+import type { AssessmentDraft, QuizAttemptResult, QuizDetail } from "../../../lib/types";
 import { Button } from "../../../components/ui/Button";
 import { Alert, EmptyState, ErrorState, PageSkeleton } from "../../../components/ui/Feedback";
 import { PageContainer, PageHeader } from "../../../components/ui/PageHeader";
@@ -17,11 +18,17 @@ import { QuizResults } from "../../../components/quiz/QuizResults";
 import { ReflectionPrompt } from "../../../components/reflection/ReflectionPrompt";
 
 export default function QuizTakePage() {
+  const { quizId } = useParams<{ quizId: string }>();
   return (
     <Suspense fallback={<PageContainer width="narrow"><PageSkeleton cards={3} /></PageContainer>}>
-      <QuizTakeInner />
+      <QuizTakeInner key={quizId} />
     </Suspense>
   );
+}
+
+function sameAnswers(first: AssessmentDraft["answers"], second: AssessmentDraft["answers"]) {
+  return Object.keys(first).length === Object.keys(second).length
+    && Object.keys(first).every((key) => JSON.stringify(first[key]) === JSON.stringify(second[key]));
 }
 
 function QuizTakeInner() {
@@ -47,6 +54,11 @@ function QuizTakeInner() {
   });
   const [result, setResult] = useState<QuizAttemptResult | null>(null);
   const [timedQuiz, setTimedQuiz] = useState<QuizDetail | null>(null);
+  const [draft, setDraft] = useState<AssessmentDraft | null>(null);
+  const [draftSaving, setDraftSaving] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [draftConflict, setDraftConflict] = useState(false);
+  const draftInFlight = useRef(false);
   const [starting, setStarting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
@@ -62,6 +74,7 @@ function QuizTakeInner() {
   const attemptKey = timedQuiz?.attempt_id
     ? `quiz_in_progress_${timedQuiz.attempt_id}`
     : `quiz_in_progress_${params.quizId}`;
+  const draftDirty = draft !== null && !sameAnswers(answers, draft.answers);
 
   useEffect(() => {
     if (deadline === null) return;
@@ -69,18 +82,76 @@ function QuizTakeInner() {
     return () => window.clearInterval(timer);
   }, [deadline]);
 
-  async function startTimedQuiz() {
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(attemptKey, JSON.stringify(draft ? { revision: draft.revision, answers } : answers));
+    } catch {
+      // Server saves still work when browser storage is unavailable.
+    }
+  }, [answers, attemptKey, draft]);
+
+  const saveDraft = useEffectEvent(async () => {
+    if (!draft || !timedQuiz?.attempt_id || draftInFlight.current || inFlight.current || expired) return;
+    draftInFlight.current = true;
+    setDraftSaving(true);
+    try {
+      const saved = await apiFetch<AssessmentDraft>(`/quizzes/${params.quizId}/attempts/${timedQuiz.attempt_id}/draft`, {
+        method: "PUT", body: { revision: draft.revision, answers }, signal: AbortSignal.timeout(10_000),
+      });
+      setDraft(saved);
+      setDraftError(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setDraftConflict(true);
+      setDraftError(errorMessage(err, "Couldn't save your answers."));
+    } finally {
+      draftInFlight.current = false;
+      setDraftSaving(false);
+    }
+  });
+
+  useEffect(() => {
+    if (!draftDirty || draftSaving || draftError || submitting || expired || result) return;
+    const timer = window.setTimeout(() => { void saveDraft(); }, 450);
+    return () => window.clearTimeout(timer);
+  }, [answers, draftDirty, draftSaving, draftError, submitting, expired, result]);
+
+  useEffect(() => {
+    if (draftConflict) return;
+    const retry = () => setDraftError(null);
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [draftConflict]);
+
+  async function startTimedQuiz(serverOnly = false) {
     setStarting(true);
     setError(null);
     try {
-      const attempt = await apiFetch<QuizDetail>(`/quizzes/${params.quizId}/start`, { method: "POST" });
-      let draft = {};
+      const attempt = await apiFetch<QuizDetail | { completed: true; attempt_id: string }>(
+        `/quizzes/${params.quizId}/start`, { method: "POST" },
+      );
+      if ("completed" in attempt) {
+        router.replace(`/quiz/${params.quizId}/attempt/${attempt.attempt_id}${originParam ? `?origin=${encodeURIComponent(originParam)}` : ""}`);
+        return;
+      }
+      const saved = attempt.draft;
+      let recovered = saved?.answers ?? {};
       try {
-        draft = JSON.parse(sessionStorage.getItem(`quiz_in_progress_${attempt.attempt_id}`) ?? "{}");
+        const raw = sessionStorage.getItem(`quiz_in_progress_${attempt.attempt_id}`);
+        if (!serverOnly && raw) {
+          const local = JSON.parse(raw);
+          if (local && typeof local === "object" && "revision" in local) {
+            if (local.revision === saved?.revision && local.answers) recovered = local.answers;
+          } else if (local && (!saved || saved.revision === 0)) {
+            recovered = local;
+          }
+        }
       } catch {
         // The timed attempt can resume without browser storage.
       }
-      setAnswers(draft);
+      setAnswers(recovered);
+      setDraft(saved ?? null);
+      setDraftError(null);
+      setDraftConflict(false);
       setNow(Date.now());
       setTimedQuiz(attempt);
     } catch (err) {
@@ -91,22 +162,15 @@ function QuizTakeInner() {
   }
 
   function handleSelectAnswer(questionId: string, val: string | string[]) {
-    setAnswers((prev) => {
-      const next = { ...prev, [questionId]: val };
-      try {
-        sessionStorage.setItem(attemptKey, JSON.stringify(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
+    setAnswers((prev) => ({ ...prev, [questionId]: val }));
+    if (!draftConflict) setDraftError(null);
   }
 
   const backHref = originParam === "recommendations" ? "/progress" : "/quiz";
   const backLabel = originParam === "recommendations" ? "Back to recommendations" : "All quizzes";
 
   async function handleSubmit() {
-    if (inFlight.current || !quiz || expired) return;
+    if (inFlight.current || draftInFlight.current || draftConflict || !quiz || expired) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -126,6 +190,7 @@ function QuizTakeInner() {
         body: {
           answers,
           ...(timedQuiz?.attempt_id ? { attempt_id: timedQuiz.attempt_id } : {}),
+          ...(draft ? { draft_revision: draft.revision } : {}),
           ...(!timedQuiz && submissionKey.current ? { submission_key: submissionKey.current } : {}),
           ...(quiz.topic_practice && assistance ? { assistance_used: assistance === "used" } : {}),
         },
@@ -143,7 +208,13 @@ function QuizTakeInner() {
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
     } catch (err) {
-      const duplicate = err instanceof ApiError && err.status === 409;
+      const conflict = err instanceof ApiError && err.status === 409;
+      const duplicate = !timedQuiz && conflict;
+      if (timedQuiz && conflict) {
+        setDraftConflict(true);
+        setDraftError(errorMessage(err, "Reload the saved answers before submitting."));
+        return;
+      }
       if (duplicate) {
         try {
           sessionStorage.removeItem(attemptKey);
@@ -186,7 +257,7 @@ function QuizTakeInner() {
           You have {quiz.time_limit_minutes} minutes once you start. Leaving this page does not pause the timer.
         </p>
         {error && <Alert tone="danger">{error.message}</Alert>}
-        <Button onClick={startTimedQuiz} loading={starting}>Start or resume assessment</Button>
+        <Button onClick={() => { void startTimedQuiz(); }} loading={starting}>Start or resume assessment</Button>
       </PageContainer>
     );
   }
@@ -283,12 +354,27 @@ function QuizTakeInner() {
                 total={total}
                 selected={answers[q.id] ?? null}
                 onSelect={(val) => handleSelectAnswer(q.id, val)}
-                disabled={submitting || expired}
+                disabled={submitting || expired || draftConflict || starting}
               />
             ))}
           </div>
 
           <div className="sticky bottom-4 z-10 border border-line bg-surface/95 backdrop-blur-[10px] p-4 rounded-[3px] shadow-shadow">
+            {draftError && (
+              <Alert tone="warning" className="mb-3" action={draftConflict ? (
+                <Button size="sm" variant="outline" loading={starting} onClick={() => { void startTimedQuiz(true); }}>Reload saved answers</Button>
+              ) : !expired ? (
+                <Button size="sm" variant="outline" onClick={() => setDraftError(null)}>Retry saving</Button>
+              ) : undefined}>
+                {draftError}
+              </Alert>
+            )}
+            {draft && !draftError && !expired && (
+              <p role="status" className="mb-2 text-xs text-muted">
+                {draftSaving ? "Saving answers…" : draftDirty ? "Changes waiting to save" : draft.saved_at
+                  ? `Answers saved · ${formatDateTime(draft.saved_at)}` : "Answers will be saved as you work."}
+              </p>
+            )}
             {error && (
               <Alert
                 tone={error.duplicate ? "warning" : "danger"}
@@ -319,7 +405,7 @@ function QuizTakeInner() {
                   <Button size="sm" variant="outline" onClick={() => setConfirmOpen(false)}>
                     Review more
                   </Button>
-                  <Button size="sm" variant="primary" loading={submitting} onClick={handleSubmit} icon={<CheckCircle2 className="h-3.5 w-3.5" />}>
+                  <Button size="sm" variant="primary" disabled={draftSaving || draftConflict || starting || expired} loading={submitting} onClick={handleSubmit} icon={<CheckCircle2 className="h-3.5 w-3.5" />}>
                     Confirm Submit
                   </Button>
                 </div>
@@ -337,7 +423,7 @@ function QuizTakeInner() {
               <Button
                 variant="primary"
                 onClick={() => setConfirmOpen(true)}
-                disabled={answered === 0 || expired || (error?.duplicate ?? false) || confirmOpen}
+                disabled={answered === 0 || expired || draftSaving || draftConflict || starting || (error?.duplicate ?? false) || confirmOpen}
                 loading={submitting}
                 icon={<Send className="h-4 w-4" aria-hidden />}
               >
